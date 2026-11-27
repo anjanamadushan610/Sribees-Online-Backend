@@ -63,7 +63,8 @@ async def test_catalog_has_sinhala_name_and_size(api, db, make_product):
     assert row["is_active"] is True and row["variants"] == []
     assert set(row) == {"product_id", "sku", "name", "name_si", "display_size",
                         "display_size_unit", "category", "is_active", "image_url", "variants", "weight_grams",
-                        "listings", "stock_mode"}
+                        "listings", "stock_mode", "expiry_alert_days"}
+    assert row["expiry_alert_days"] == 30  # nothing set: the default
 
 
 async def test_catalog_has_the_main_photo(api, db, make_product):
