@@ -110,6 +110,9 @@ PUBLIC_ROUTES: set[tuple[str, str]] = {
     ("PUT", "/internal/supply/branches/{branch_id}/partner"),
     ("PUT", "/internal/supply/partner-price"),
     ("PUT", "/internal/supply/partner-stock"),
+    # the Supply service token (require_supply_service), like the lines above
+    ("POST", "/internal/supply/batches/{batch_id}/price"),
+    ("GET", "/internal/supply/expiring"),
     # --- app bootstrap -------------------------------------------------------
     ("GET", "/api/v1/app/splash-config"),
     ("GET", "/api/v1/app/support-info"),
