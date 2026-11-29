@@ -74,6 +74,10 @@ PUBLIC_ROUTES: set[tuple[str, str]] = {
     # Acceptance consumes the credential under a row lock and checks the contact again.
     ("POST", "/api/v1/partner/auth/team-invitation"),
     ("POST", "/api/v1/partner/auth/team-invitation/accept"),
+    # Public Partner applications start with a rate-limited email request.
+    # Submission requires an expiring, single-use token sent to that email.
+    ("POST", "/api/v1/partner/auth/application/request"),
+    ("POST", "/api/v1/partner/auth/application/submit"),
     # --- signed or static callbacks -----------------------------------------
     ("POST", "/api/v1/payments/webhook"),  # Stripe signature, see test_webhooks
     ("GET", "/api/v1/whatsapp/webhook"),  # Meta verification token
