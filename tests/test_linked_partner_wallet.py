@@ -624,3 +624,74 @@ async def test_browser_team_invitation_checks_contact_and_is_consumed_once(money
     with pytest.raises(HTTPException) as reused:
         await accept_team_invitation(body, db=db)
     assert reused.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_portal_application_requires_an_unused_email_link(monkeypatch):
+    import hashlib
+    from unittest.mock import AsyncMock, Mock
+
+    from app.api.v1.linked_partner_wallet import (
+        PortalApplicationBody,
+        portal_application_key,
+        submit_portal_application,
+    )
+
+    user = SimpleNamespace(user_id=uuid4(), email="customer@example.com")
+    email_hash = hashlib.sha256(user.email.encode()).hexdigest()
+    token = "t" * 43
+    stored = f"{user.user_id}:{email_hash}"
+    redis = AsyncMock()
+    redis.get.side_effect = [stored, stored, None]
+    redis.exists.return_value = True
+    redis.getdel.return_value = stored
+    user_lock = AsyncMock(return_value=user)
+    apply = AsyncMock(return_value=SimpleNamespace(status="pending"))
+    monkeypatch.setattr(Service, "user_lock", user_lock)
+    monkeypatch.setattr(Service, "apply", apply)
+    db = AsyncMock()
+    db.execute.return_value = Mock(scalar_one_or_none=Mock(return_value=None))
+    body = PortalApplicationBody(token=token, password="portal-test-password")
+
+    user.email = "changed@example.com"
+    with pytest.raises(HTTPException) as changed:
+        await submit_portal_application(body, db, redis)
+    assert changed.value.status_code == 400
+    user.email = "customer@example.com"
+    result = await submit_portal_application(body, db, redis)
+    assert result["data"] == {"status": "pending", "alreadyPending": False}
+    redis.getdel.assert_awaited_once_with(portal_application_key(token))
+    with pytest.raises(HTTPException) as replayed:
+        await submit_portal_application(body, db, redis)
+    assert replayed.value.status_code == 400
+    apply.assert_awaited_once_with(db, user.user_id, "portal-test-password")
+    db.commit.assert_awaited_once()
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_portal_application_creates_a_pending_application_for_a_new_email(money_db):
+    from unittest.mock import AsyncMock
+
+    from app.api.v1.linked_partner_wallet import (
+        PortalApplicationBody,
+        submit_portal_application,
+    )
+    from app.core.security import verify_password
+    from app.models.partner_wallet import PartnerApplication
+
+    db, _ = money_db
+    email = f"{uuid4().hex}@example.com"
+    redis = AsyncMock()
+    redis.get.return_value = f"new:{email}"
+    redis.exists.return_value = True
+    redis.getdel.return_value = f"new:{email}"
+    body = PortalApplicationBody(token="t" * 43, full_name="New Applicant", password="test-partner-password")
+
+    result = await submit_portal_application(body, db, redis)
+    user = await db.scalar(select(User).where(User.email == email))
+    assert user.full_name == "New Applicant"
+    application = await db.scalar(select(PartnerApplication).where(PartnerApplication.user_id == user.user_id))
+    assert result["data"]["status"] == application.status == "pending"
+    assert await Service.linked(db, user.user_id, active=False) is None
+    assert verify_password("test-partner-password", application.password_hash)

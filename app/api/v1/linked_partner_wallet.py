@@ -9,15 +9,17 @@ from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, field_validator
 from redis.asyncio import Redis
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.database import get_db
 from app.config.redis import get_redis
 from app.core.dependencies import (
+    get_client_ip,
     get_current_partner,
     get_current_user,
     require_super_admin,
@@ -70,6 +72,15 @@ class TeamInvitationToken(Body):
 
 class AcceptTeamInvitationBody(ApplicationBody, TeamInvitationToken):
     pass
+
+
+class PortalApplicationEmail(Body):
+    email: EmailStr = Field(max_length=254)
+    language: Literal['en', 'si'] = 'en'
+
+
+class PortalApplicationBody(ApplicationBody, TeamInvitationToken):
+    full_name: str | None = Field(None, min_length=1, max_length=100)
 
 
 class ApplicationDecision(Body):
@@ -151,6 +162,117 @@ async def apply(body: ApplicationBody, db: AsyncSession = Depends(get_db), user=
     row = await Service.apply(db, user.user_id, body.password.get_secret_value())
     await db.commit()
     return {'success': True, 'data': application_json(row)}
+
+
+def portal_application_key(token: str) -> str:
+    return f'partner:application:token:{hashlib.sha256(token.encode()).hexdigest()}'
+
+
+async def send_application_email(email: str, url: str, language: str) -> None:
+    from loguru import logger
+
+    from app.services.email_sender import EmailSendError, send_email
+
+    if language == 'si':
+        subject = 'Sribees Partner අයදුම්පත තහවුරු කරන්න'
+        action = 'අයදුම්පත සම්පූර්ණ කරන්න'
+        expires = 'මෙම සබැඳිය මිනිත්තු 30ක් වලංගුයි.'
+    else:
+        subject = 'Verify your Sribees Partner application'
+        action = 'Complete your application'
+        expires = 'This link expires in 30 minutes.'
+
+    try:
+        await send_email(
+            email, subject, f'{action}: {url}\n\n{expires}',
+            f'<h1>{subject}</h1><p><a href="{html.escape(url, quote=True)}">{action}</a></p><p>{expires}</p>',
+        )
+    except EmailSendError:
+        logger.warning('Could not send Partner application verification email.')
+
+
+@router.post('/partner/auth/application/request')
+async def request_portal_application(
+    body: PortalApplicationEmail, request: Request, background: BackgroundTasks,
+    db: AsyncSession = Depends(get_db), redis: Redis = Depends(get_redis),
+    ready=Depends(rollout_enabled),
+):
+    from app.services.email_sender import is_configured
+    from app.services.partner_invitation import portal_base
+
+    base = portal_base()
+    if not is_configured():
+        raise HTTPException(503, 'Application verification email is unavailable.')
+    email = body.email.lower()
+    ip_hash = hashlib.sha256(get_client_ip(request).encode()).hexdigest()
+    email_hash = hashlib.sha256(email.encode()).hexdigest()
+    ip_key = f'partner:application:ip:{ip_hash}'
+    await redis.set(ip_key, 0, nx=True, ex=3600)
+    if await redis.incr(ip_key) > 10:
+        raise HTTPException(429, 'Try again later.')
+    response = {'success': True}
+    if not await redis.set(f'partner:application:cooldown:{email_hash}', 1, nx=True, ex=60):
+        return response
+    email_key = f'partner:application:email:{email_hash}'
+    await redis.set(email_key, 0, nx=True, ex=3600)
+    if await redis.incr(email_key) > 5:
+        return response
+    users = (await db.execute(select(User).where(func.lower(User.email) == email).limit(2))).scalars().all()
+    if len(users) > 1 or (users and (not users[0].is_active or users[0].is_blocked or users[0].deleted_at)):
+        return response
+    user = users[0] if users else None
+    token = secrets.token_urlsafe(32)
+    entry = f'{user.user_id}:{email_hash}' if user else f'new:{email}'
+    await redis.set(portal_application_key(token), entry, ex=1800)
+    query = ['lang=si'] if body.language == 'si' else []
+    if user is None or not user.full_name:
+        query.append('name=1')
+    search = f'?{"&".join(query)}' if query else ''
+    url = f'{base}/apply{search}#token={token}'
+    background.add_task(send_application_email, email, url, body.language)
+    return response
+
+
+@router.post('/partner/auth/application/submit')
+async def submit_portal_application(
+    body: PortalApplicationBody, db: AsyncSession = Depends(get_db),
+    redis: Redis = Depends(get_redis), ready=Depends(rollout_enabled),
+):
+    key = portal_application_key(body.token)
+    entry = await redis.get(key)
+    if not entry:
+        raise HTTPException(400, 'This application link is invalid or expired.')
+    owner, contact = (entry.decode() if isinstance(entry, bytes) else entry).split(':', 1)
+    if owner == 'new':
+        if not body.full_name:
+            raise HTTPException(422, 'Enter your full name.')
+        # The verified email is the new identity. A concurrent signup must
+        # obtain a fresh link so it binds to the resulting customer account.
+        user_id = (await db.execute(
+            insert(User).values(email=contact, full_name=body.full_name)
+            .on_conflict_do_nothing(index_elements=['email']).returning(User.user_id)
+        )).scalar_one_or_none()
+        if user_id is None:
+            raise HTTPException(400, 'This application link is invalid or expired.')
+        user = await Service.user_lock(db, user_id)
+    else:
+        user = await Service.user_lock(db, UUID(owner))
+        current = hashlib.sha256((user.email or '').lower().encode()).hexdigest()
+        if not hmac.compare_digest(current, contact):
+            raise HTTPException(400, 'This application link is invalid or expired.')
+        if body.full_name and not user.full_name:
+            user.full_name = body.full_name
+            await db.flush()
+    if not await redis.exists(key):
+        raise HTTPException(400, 'This application link is invalid or expired.')
+    already_pending = (await db.execute(select(PartnerApplication.application_id).where(
+        PartnerApplication.user_id == user.user_id, PartnerApplication.status == 'pending',
+    ))).scalar_one_or_none() is not None
+    row = await Service.apply(db, user.user_id, body.password.get_secret_value())
+    if not await redis.getdel(key):
+        raise HTTPException(400, 'This application link is invalid or expired.')
+    await db.commit()
+    return {'success': True, 'data': {'status': row.status, 'alreadyPending': already_pending}}
 
 
 @router.post('/wallet/partner/transfer-to-sribees')
