@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config.database import get_db
 from app.config.settings import settings
 from app.core.dependencies import BranchScope, inject_branch_filter, require_permission
+from app.core.media import media_url
 from app.models.branch import Branch
 from app.models.finance_outbox import FinanceMinPrice
 from app.models.product import (
@@ -63,11 +64,26 @@ def _format_inventory_row(inv: BranchInventory, product: Product, branch: Branch
     threshold = inv.low_stock_threshold or 0
     effective = ProductService.compute_effective_data(product, inv)
 
+    primary_image_url = None
+    try:
+        images = getattr(product, "images", None)
+        if images:
+            sorted_images = sorted(
+                images,
+                key=lambda img: (not getattr(img, "is_primary", False), getattr(img, "sort_order", 0) or 0),
+            )
+            if sorted_images and sorted_images[0].image_url:
+                primary_image_url = media_url(sorted_images[0].image_url)
+    except Exception:
+        primary_image_url = None
+
     return {
         "inventory_id": str(inv.inventory_id),
         "product_id": str(product.product_id),
         "product_name": product.name,
         "sku": product.sku,
+        "primary_image": primary_image_url,
+        "image_url": primary_image_url,
         "branch_id": str(branch.branch_id),
         "branch_name": branch.name,
         # Pricing: the local override (may be null), the global fallback, and

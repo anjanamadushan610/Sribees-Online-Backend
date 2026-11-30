@@ -1649,7 +1649,12 @@ class ProductService:
         count_q = select(func.count()).select_from(query.subquery())
         total = (await db.execute(count_q)).scalar() or 0
 
-        query = query.order_by(Product.name, BranchInventory.inventory_id).limit(limit).offset(offset)
+        query = (
+            query.options(selectinload(Product.images))
+            .order_by(Product.name, BranchInventory.inventory_id)
+            .limit(limit)
+            .offset(offset)
+        )
         rows = (await db.execute(query)).all()
         return [tuple(r) for r in rows], total
 
@@ -1663,6 +1668,7 @@ class ProductService:
             select(BranchInventory, Product, Branch)
             .join(Product, BranchInventory.product_id == Product.product_id)
             .join(Branch, BranchInventory.branch_id == Branch.branch_id)
+            .options(selectinload(Product.images))
             .where(BranchInventory.inventory_id == inventory_id)
         )
         row = result.first()
