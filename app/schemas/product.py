@@ -89,6 +89,8 @@ class ProductCreate(BaseModel):
     it has been translated.
     """
     name: str = Field(..., min_length=1, max_length=255)
+    brand: Optional[str] = Field(None, max_length=100)
+    sub_brand: Optional[str] = Field(None, max_length=100)
     name_si: Optional[str] = Field(None, max_length=255, description="Sinhala name")
     name_ta: Optional[str] = Field(None, max_length=255, description="Tamil name")
     slug: str = Field(..., min_length=1, max_length=255)
@@ -172,6 +174,8 @@ class ProductCreate(BaseModel):
 class ProductUpdate(BaseModel):
     """Schema for updating a product."""
     name: Optional[str] = Field(None, min_length=1, max_length=255)
+    brand: Optional[str] = Field(None, max_length=100)
+    sub_brand: Optional[str] = Field(None, max_length=100)
     name_si: Optional[str] = Field(None, max_length=255, description="Sinhala name")
     name_ta: Optional[str] = Field(None, max_length=255, description="Tamil name")
     slug: Optional[str] = Field(None, min_length=1, max_length=255)
