@@ -156,3 +156,61 @@ def validate_transition(current: str, target: str, actor_role: str | None) -> No
         f"Cannot move an order from '{current.replace('_', ' ')}' to "
         f"'{target.replace('_', ' ')}'. Allowed from here: {allowed}."
     )
+
+
+# Override targets that only relabel the order while the money they promise
+# moves through a dedicated flow. Overriding into one would tell the customer
+# "refunded" with nothing in their wallet.
+_OVERRIDE_MONEY_TARGETS: dict[str, str] = {
+    "refunded": (
+        "Overriding to 'refunded' moves no money. Refund through the return "
+        "request: open it and press Approve return."
+    ),
+    "return_approved": (
+        "Overriding to 'return approved' moves no money. Open the return "
+        "request and press Approve return, which refunds the customer."
+    ),
+}
+
+
+def override_refusal(
+    current: str,
+    target: str,
+    *,
+    payment_method: str | None,
+    payment_status: str | None,
+) -> str | None:
+    """
+    Why a Super Admin emergency override from *current* to *target* is refused,
+    or None when it may go ahead.
+
+    The override bypasses the state machine on purpose, but it must not leave
+    the order's stock or money disagreeing with its status. These are the moves
+    the status change alone cannot make true:
+
+    * reviving a cancelled order -- its stock went back to the shelf and its
+      payment back to the customer; relabelling it would ship goods that are
+      already refunded and are no longer reserved;
+    * ``refunded`` / ``return_approved`` -- only the return flow pays out;
+    * ``delivered`` on a prepaid order whose payment never arrived -- delivery
+      starts the customer's cashback and the referrer's commission.
+    """
+    if current == "cancelled" and target != "cancelled":
+        return (
+            "This order was cancelled: its stock is back on the shelf and its "
+            "payment was returned to the customer. A cancelled order cannot be "
+            "brought back. Ask the customer to place a new order."
+        )
+    if target in _OVERRIDE_MONEY_TARGETS:
+        return _OVERRIDE_MONEY_TARGETS[target]
+    if target == "delivered":
+        # Same test as OrderService.payment_blocks_dispatch ("COD"); the
+        # long spelling is accepted because older admin code still sends it.
+        is_cod = (payment_method or "").upper() in {"COD", "CASH_ON_DELIVERY"}
+        if not is_cod and payment_status != "paid":
+            return (
+                "This prepaid order has not been paid. It cannot be marked "
+                "delivered until its payment is confirmed: delivery starts the "
+                "customer's cashback and the referrer's commission."
+            )
+    return None

@@ -1796,6 +1796,15 @@ class OrderService:
             # again: the goods go out, so the room is used.
             await offer_cap_service.reclaim_for_order(db, order.order_id)
 
+        if was_delivered and status.value not in OrderService._STILL_DELIVERED:
+            # "Delivered" was wrong (an override, or a courier correcting
+            # itself): stop the cashback and referral clocks it started. They
+            # stay pending, so a real delivery later starts them again.
+            from app.services.referral_service import ReferralService
+
+            await OrderRewardService.unschedule_for_order(db, order.order_id)
+            await ReferralService.unschedule_for_order(db, order.order_id)
+
         # Log status transition in audit history
         history_note = notes or f"Status updated to {status.value.replace('_', ' ').title()}"
         if is_override:
@@ -2247,6 +2256,20 @@ class OrderService:
     # Everything before the courier collects the parcel: the goods are still on
     # this branch's shelf. From HANDED_TO_COURIER on they are in a van, and they
     # come back through the RTO / return flow, not through a cancellation.
+    # Statuses that still mean "the customer got the goods" (or that settle
+    # the rewards themselves: returns and cancellation reverse them). Leaving
+    # DELIVERED for anything else unschedules the delivery-started rewards.
+    _STILL_DELIVERED = frozenset(
+        {
+            OrderStatus.DELIVERED.value,
+            OrderStatus.RETURN_REQUESTED.value,
+            OrderStatus.RETURN_APPROVED.value,
+            OrderStatus.RETURN_REJECTED.value,
+            OrderStatus.REFUNDED.value,
+            OrderStatus.CANCELLED.value,
+        }
+    )
+
     _ON_THE_SHELF = frozenset(
         {
             OrderStatus.AWAITING_PAYMENT.value,

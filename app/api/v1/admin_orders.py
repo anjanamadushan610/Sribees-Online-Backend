@@ -1426,15 +1426,30 @@ async def override_order_status(
     ``[EMERGENCY OVERRIDE]`` in the order's audit trail.
     """
     order = await _load_scoped_order(db, order_id, scope)
-    admin_name = getattr(admin, "full_name", None) or getattr(admin, "email", "Super Admin")
-    await OrderService.update_status(
-        db,
-        order,
-        body.status,
-        changed_by=f"SUPER ADMIN OVERRIDE ({admin_name})",
-        notes=body.reason.strip(),
-        is_override=True,
+    refusal = order_workflow.override_refusal(
+        order.status,
+        body.status.value,
+        payment_method=order.payment_method,
+        payment_status=order.payment_status,
     )
+    if refusal is not None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=refusal)
+
+    admin_name = getattr(admin, "full_name", None) or getattr(admin, "email", "Super Admin")
+    try:
+        await OrderService.update_status(
+            db,
+            order,
+            body.status,
+            changed_by=f"SUPER ADMIN OVERRIDE ({admin_name})",
+            notes=body.reason.strip(),
+            is_override=True,
+        )
+    except ValueError as e:
+        # READY_FOR_PICKUP books the courier and refuses an unpaid order or a
+        # booking SribeesExpress rejects. Uncaught, that reached the admin as
+        # a bare 500 and the modal said only "Override refused.".
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     await _notify_customer(order, body.status, db)
     branch_name = await _branch_name(db, order.branch_id)
     logger.warning(

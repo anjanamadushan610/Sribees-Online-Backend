@@ -133,6 +133,29 @@ class OrderRewardService:
         if row is not None:
             row.vests_at = _aware(delivered_at) + RETURN_WINDOW + SETTLE_AFTER_WINDOW
 
+    @staticmethod
+    async def unschedule_for_order(db: AsyncSession, order_id: UUID) -> int:
+        """
+        Stop the clock :meth:`schedule_for_order` started: the order is no
+        longer delivered (a status corrected after a false "delivered").
+
+        Only a still-pending reward is touched, and only its ``vests_at``: the
+        row stays pending, so a real delivery later schedules it again. A
+        reward already settled is left alone -- that is the return flow's job.
+        Staged in the caller's transaction. Returns how many rows it stopped.
+        """
+        result = await db.execute(
+            select(OrderReward).where(
+                OrderReward.order_id == order_id,
+                OrderReward.status == OrderRewardStatus.PENDING,
+                OrderReward.vests_at.isnot(None),
+            )
+        )
+        rows = result.scalars().all()
+        for row in rows:
+            row.vests_at = None
+        return len(rows)
+
     # ------------------------------------------------------------------
     # Returns and cancellation
     # ------------------------------------------------------------------

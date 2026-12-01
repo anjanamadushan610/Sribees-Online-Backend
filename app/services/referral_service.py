@@ -506,6 +506,29 @@ class ReferralService:
         return len(rows)
 
     @staticmethod
+    async def unschedule_for_order(db: AsyncSession, order_id: UUID) -> int:
+        """
+        Undo :meth:`mark_claimable_for_order` for an order that turned out not
+        to be delivered (a status corrected after a false "delivered").
+
+        Only ``pending`` rows lose their ``claimable_at``; they stay pending,
+        so a real delivery later schedules them again. Rows already claimable
+        or paid are left to the return/cancellation reversal. Staged in the
+        caller's transaction. Returns how many rows it stopped.
+        """
+        result = await db.execute(
+            select(ReferralCommission).where(
+                ReferralCommission.order_id == order_id,
+                ReferralCommission.status == ReferralCommissionStatus.PENDING,
+                ReferralCommission.claimable_at.isnot(None),
+            )
+        )
+        rows = result.scalars().all()
+        for row in rows:
+            row.claimable_at = None
+        return len(rows)
+
+    @staticmethod
     def returned_quantities(order: Order) -> dict[str, int]:
         """
         Units coming back per order item id.
