@@ -119,3 +119,30 @@ async def test_catalog_filters_before_pagination(api, db, make_admin, make_produ
     rows = await _list(api, admin, **{**params, "on_quick_sale": True})
     assert [row["product_id"] for row in rows] == [str(out)]
     assert rows[0]["is_on_quick_sale"] is True
+
+
+async def test_super_admin_branch_catalog_reports_shelf_stock_and_branch_prices(
+    api, db, world, make_admin, make_product
+):
+    from sqlalchemy import update
+
+    from app.models.product import BranchInventory
+
+    pid = await make_product(price="480", branch_price="460", stock=25, discount=10)
+    await db.execute(update(BranchInventory).where(
+        BranchInventory.product_id == pid, BranchInventory.branch_id == world.branch_id
+    ).values(reserved_quantity=5))
+    await db.commit()
+
+    admin = await make_admin("super_admin", api=api)
+    row = _row(await _list(api, admin, branch_id=str(world.branch_id)), pid)
+    assert row is not None
+    assert [row["stock_quantity"], row["reserved_quantity"], row["available_quantity"]] == [25, 5, 20]
+    assert row["price"] == 460
+    assert row["discount_price"] == 414
+    assert row["units_sold_30d"] == 0
+    assert await _list(api, admin, branch_id=str(uuid.uuid4())) == []
+
+    manager = await make_admin("branch_manager", api=api)
+    row = _row(await _list(api, manager, branch_id=str(uuid.uuid4())), pid)
+    assert row is not None and row["branch_price"] == 460

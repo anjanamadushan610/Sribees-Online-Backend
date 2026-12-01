@@ -11,6 +11,7 @@ Implements the **Global Catalog + Branch Overrides** pattern:
                                              ?? platform cashback rate
   - A ``BranchInventory.is_active = False`` row hides the product for that branch.
 """
+import re
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Dict, List, Optional, Tuple
@@ -132,7 +133,10 @@ class ProductService:
         include_inactive: bool = False,
         is_active: Optional[bool] = None,
         price_review_level: Optional[str] = None,
+        brand: Optional[str] = None,
+        sub_brand: Optional[str] = None,
         catalog_branch_id: Optional[UUID] = None,
+        branch_inventory_only: bool = False,
         movement: Optional[str] = None,
         stock_state: Optional[str] = None,
         on_quick_sale: Optional[bool] = None,
@@ -156,12 +160,18 @@ class ProductService:
             )
         )
 
-        # Status filtering: explicit is_active wins; otherwise keep the
-        # active-only default unless the caller opts into inactive rows.
-        if is_active is not None:
+        if branch_inventory_only:
+            query = query.join(BranchInventory, and_(
+                BranchInventory.product_id == Product.product_id,
+                BranchInventory.branch_id == catalog_branch_id,
+            ))
+            if is_active is not None:
+                active_in_branch = Product.is_active.is_(True) & BranchInventory.is_active.is_(True)
+                query = query.where(active_in_branch if is_active else ~active_in_branch)
+        elif is_active is not None:
             query = query.where(Product.is_active == is_active)
         elif not include_inactive:
-            query = query.where(Product.is_active == True)
+            query = query.where(Product.is_active.is_(True))
 
         # Apply filters
         if category_id:
@@ -177,6 +187,21 @@ class ProductService:
 
         if price_review_level:
             query = query.where(Product.price_review_level == price_review_level)
+
+        for column, requested in ((Product.brand, brand), (Product.sub_brand, sub_brand)):
+            if not requested or not (label := requested.strip().lower()):
+                continue
+            matches = func.lower(column) == label
+            # For unclassified entries, match complete words in the product name.
+            phrase = " ".join(re.findall(r"[^\W_]+", label))
+            if phrase:
+                name_words = func.concat(" ", func.regexp_replace(
+                    func.lower(Product.name), "[^[:alnum:]]+", " ", "g"
+                ), " ")
+                matches = or_(matches, and_(
+                    column.is_(None), name_words.contains(f" {phrase} ", autoescape=True)
+                ))
+            query = query.where(matches)
 
         if search:
             search_pattern = f"%{search.strip()}%"
@@ -207,7 +232,10 @@ class ProductService:
             inventory = ProductService.catalog_inventory_query(catalog_branch_id).subquery()
             query = query.outerjoin(inventory, inventory.c.product_id == Product.product_id)
             quantity = func.coalesce(inventory.c.quantity, 0)
-            low_threshold = func.coalesce(func.nullif(Product.low_stock_threshold, 0), 10)
+            low_threshold = (
+                BranchInventory.low_stock_threshold if branch_inventory_only
+                else func.coalesce(func.nullif(Product.low_stock_threshold, 0), 10)
+            )
             if stock_state:
                 query = query.where({
                     "out": quantity <= 0,
@@ -355,6 +383,8 @@ class ProductService:
         """Create a new product."""
         product = Product(
             name=data.name,
+            brand=(data.brand or "").strip() or None,
+            sub_brand=(data.sub_brand or "").strip() or None,
             name_si=data.name_si,
             name_ta=data.name_ta,
             slug=data.slug,
@@ -450,6 +480,9 @@ class ProductService:
         if exclude:
             for key in exclude:
                 update_data.pop(key, None)
+        for label in ("brand", "sub_brand"):
+            if label in update_data:
+                update_data[label] = (update_data[label] or "").strip() or None
         # NOT NULL: an explicit null means "not changing it", not "unknown".
         for not_null in ("is_returnable", "price_review_level", "sold_by_weight", "stock_mode"):
             if not_null in update_data and update_data[not_null] is None:

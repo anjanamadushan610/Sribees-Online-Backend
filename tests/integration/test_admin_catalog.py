@@ -395,3 +395,59 @@ async def test_product_additional_categories_create_edit_and_validation(api, wor
     r = await api.put(url, json={"extra_category_ids": []}, headers=admin.headers)
     assert r.status_code == 200, r.text
     assert r.json()["data"]["extra_category_ids"] == []
+
+
+async def test_brand_filter_combines_with_category_and_filters_before_pagination(api, world, make_admin):
+    admin = await make_admin("super_admin", api=api)
+    category = await _category(api, admin)
+    category_id = category["category_id"]
+    brand = f"Brand{_tag()}"
+    explicit = await _product(api, admin, category_id, name="Biscuit", brand=f" {brand} ")
+    legacy = await _product(api, admin, category_id, name=f"CBL {brand} - Cracker")
+    await _product(api, admin, category_id, name=f"{brand}Extra Cracker")
+    await _product(api, admin, category_id, name=f"{brand} Candy", brand="Different brand")
+
+    assert explicit["brand"] == brand
+    ids = set()
+    for page in (1, 2):
+        response = await api.get(
+            "/api/v1/admin/products", headers=admin.headers,
+            params={"brand": brand.lower(), "category_id": category_id, "page": page, "limit": 1},
+        )
+        assert response.status_code == 200, response.text
+        data = response.json()["data"]
+        assert data["pagination"]["total"] == 2
+        ids.add(data["products"][0]["product_id"])
+    assert ids == {explicit["product_id"], legacy["product_id"]}
+
+
+async def test_sub_brand_filter_respects_parent_brand_and_explicit_classification(api, world, make_admin):
+    admin = await make_admin("super_admin", api=api)
+    category_id = _id(await _category(api, admin), "category_id", "id")
+    brand = f"CBL{_tag()}"
+    sub_brand = f"Munchee{_tag()}"
+    primary = await _product(api, admin, category_id, brand=brand, sub_brand=f" {sub_brand} ")
+    sibling = await _product(api, admin, category_id, brand=brand, sub_brand="Other")
+    legacy = await _product(api, admin, category_id, brand=brand, name=f"{sub_brand} Biscuits")
+    await _product(api, admin, category_id, brand="Another company", sub_brand=sub_brand)
+    assert primary["sub_brand"] == sub_brand
+
+    async def product_ids(**filters):
+        response = await api.get("/api/v1/admin/products", headers=admin.headers, params=filters)
+        assert response.status_code == 200, response.text
+        return {row["product_id"] for row in response.json()["data"]["products"]}
+
+    assert await product_ids(brand=brand.lower()) == {
+        product["product_id"] for product in (primary, sibling, legacy)
+    }
+    assert await product_ids(brand=brand, sub_brand=sub_brand.lower()) == {
+        product["product_id"] for product in (primary, legacy)
+    }
+
+    response = await api.put(
+        f"/api/v1/admin/products/{primary['product_id']}",
+        headers=admin.headers, json={"sub_brand": None},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["brand"] == brand
+    assert response.json()["data"]["sub_brand"] is None

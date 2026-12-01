@@ -497,6 +497,9 @@ async def list_products(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
     search: Optional[str] = None,
+    brand: Optional[str] = Query(None, max_length=100),
+    sub_brand: Optional[str] = Query(None, max_length=100),
+    branch_id: Optional[UUID] = Query(None, description="Super Admin branch inventory view"),
     category_id: Optional[str] = None,
     subcategory_id: Optional[str] = None,
     is_active: Optional[bool] = Query(None, description="Filter by status; omit for all"),
@@ -554,7 +557,8 @@ async def list_products(
             )
 
     offset = (page - 1) * limit
-    branch_id = scope.resolve()
+    branch_report = scope.is_super_admin and branch_id is not None
+    branch_id = scope.resolve(branch_id if branch_report else None)
     products, total = await ProductService.get_all(
         db,
         limit=limit,
@@ -562,12 +566,15 @@ async def list_products(
         category_id=cat_uuid,
         subcategory_id=subcat_uuid,
         search=search,
+        brand=brand,
+        sub_brand=sub_brand,
         sort_by=sort_by,
         sort_order=sort_order,
         include_inactive=True,
         is_active=is_active,
         price_review_level=price_review_level,
         catalog_branch_id=branch_id,
+        branch_inventory_only=branch_report,
         movement=movement,
         stock_state=stock_state,
         on_quick_sale=on_quick_sale,
@@ -603,8 +610,17 @@ async def list_products(
 
         row = format_product(product, branch_overrides=overrides) if overrides else format_product(product)
         units = sold_map.get(product.product_id, 0)
+        row["brand"] = product.brand
+        row["sub_brand"] = product.sub_brand
         row["stock_quantity"] = quantity
-        row["stock_state"] = sales_velocity_service.stock_state(quantity, product.low_stock_threshold or 10)
+        if branch_report and inv is not None:
+            row["is_active"] = bool(product.is_active and inv.is_active)
+            reserved = int(inv.reserved_quantity or 0)
+            row["reserved_quantity"] = reserved
+            row["available_quantity"] = max(0, quantity - reserved)
+            row["stock_grams"] = inv.stock_grams if product.stock_mode == "loose" else None
+        threshold = inv.low_stock_threshold if branch_report and inv is not None else product.low_stock_threshold or 10
+        row["stock_state"] = sales_velocity_service.stock_state(quantity, threshold)
         row["units_sold_30d"] = units
         row["movement"] = sales_velocity_service.classify(units)
         row["is_on_quick_sale"] = bool(product.is_active and on_sale)
@@ -678,6 +694,8 @@ async def get_product(
     )
     # Admin-only: the public product payload never carries commission rates.
     # Edited through /admin/referral-commission/products/{id}.
+    data["brand"] = product.brand
+    data["sub_brand"] = product.sub_brand
     rate = product.referral_commission_percentage
     data["referral_commission_percentage"] = float(rate) if rate is not None else None
     return {"success": True, "data": data}
@@ -867,7 +885,7 @@ async def create_product(
         logger.info(f"[admin] Product created: {product.product_id} - {product.name}")
         return {
             "success": True,
-            "data": format_product(product),
+            "data": {**format_product(product), "brand": product.brand, "sub_brand": product.sub_brand},
             "message": "Product created successfully",
         }
     except Exception as e:
@@ -985,7 +1003,7 @@ async def update_product(
         logger.info(f"[admin] Product updated: {updated.product_id}")
         return {
             "success": True,
-            "data": format_product(updated),
+            "data": {**format_product(updated), "brand": updated.brand, "sub_brand": updated.sub_brand},
             "message": "Product updated successfully",
         }
     except ValueError as e:

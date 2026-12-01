@@ -44,6 +44,8 @@ class Product(Base):
     # as the fallback whenever the requested locale has no translation
     # (see app.utils.i18n).
     name = Column(String(255), nullable=False)
+    brand = Column(String(100), nullable=True)
+    sub_brand = Column(String(100), nullable=True)
     name_si = Column(String(255), nullable=True)
     name_ta = Column(String(255), nullable=True)
     slug = Column(String(255), unique=True, nullable=False)
