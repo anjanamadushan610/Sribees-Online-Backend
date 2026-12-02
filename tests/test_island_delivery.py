@@ -239,7 +239,7 @@ def test_migration_134_is_safe_to_replay():
     sql = (ROOT / "migrations" / "134_island_delivery.sql").read_text(encoding="utf-8")
     statements = [s.strip() for s in re.sub(r"--[^\n]*", "", sql).split(";") if s.strip()]
     assert statements and all(s.startswith("ALTER TABLE") for s in statements)
-    assert sql.count("ADD COLUMN IF NOT EXISTS") == 8
+    assert sql.count("ADD COLUMN IF NOT EXISTS") == 9
     assert "UPDATE" not in sql.upper().replace("UPDATED", "")
 
 
