@@ -582,6 +582,47 @@ async def test_courier_key(
 
 
 # ---------------------------------------------------------------------------
+# Rider cash-change credits we refused (migration 135)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/wallet-change-issues", response_model=dict)
+async def list_wallet_change_issues(
+    db: AsyncSession = Depends(get_db),
+    current_admin=Depends(require_roles("super_admin")),
+) -> dict:
+    """
+    Cash a rider took as change for a customer's wallet that we refused to
+    credit (amounts did not match the order, the order is not COD, ...).
+    SribeesExpress still holds it for the merchant, so each row is money owed
+    to a customer until staff credit or refund it by hand.
+    """
+    from app.models.wallet import CourierWalletCreditIssue
+
+    rows = (
+        await db.execute(
+            select(CourierWalletCreditIssue).order_by(CourierWalletCreditIssue.first_seen_at)
+        )
+    ).scalars().all()
+    return {
+        "success": True,
+        "data": [
+            {
+                "request_id": r.request_id,
+                "shipment_id": r.shipment_id,
+                "order_number": r.merchant_order_ref,
+                "amount": float(r.amount),
+                "reason": r.reason,
+                "first_seen_at": r.first_seen_at.isoformat() if r.first_seen_at else None,
+                "last_seen_at": r.last_seen_at.isoformat() if r.last_seen_at else None,
+                "attempts": r.attempts,
+            }
+            for r in rows
+        ],
+    }
+
+
+# ---------------------------------------------------------------------------
 # COD remittances (read-only)
 # ---------------------------------------------------------------------------
 

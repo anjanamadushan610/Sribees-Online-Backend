@@ -11,6 +11,7 @@ from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
+    Integer,
     Numeric,
     String,
     Text,
@@ -110,6 +111,25 @@ class WalletTransaction(Base):
 
     def __repr__(self):
         return f"<WalletTransaction {self.type} {self.amount}>"
+
+
+class CourierWalletCreditIssue(Base):
+    """A rider cash-change credit we refused, kept until it is credited (mig 135).
+
+    Express holds the request pending and counts its cash for the merchant, so
+    the customer's change is owed to them until staff sort it out here.
+    """
+
+    __tablename__ = "courier_wallet_credit_issues"
+    source = Column(String(255), primary_key=True)
+    request_id = Column(Integer, nullable=False)
+    shipment_id = Column(String(80), nullable=False)
+    merchant_order_ref = Column(String(150), nullable=False)
+    amount = Column(Numeric(12, 2), nullable=False)
+    reason = Column(String(255), nullable=False)
+    first_seen_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_seen_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    attempts = Column(Integer, nullable=False, default=1, server_default="1")
 
 
 class CourierWalletCredit(Base):

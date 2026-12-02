@@ -141,6 +141,10 @@ async def test_worker_retries_lost_acknowledgement_and_continues_other_requests(
         yield db
 
     monkeypatch.setattr(change, "async_session_maker", session)
+    record_issue = AsyncMock()
+    clear_issue = AsyncMock()
+    monkeypatch.setattr(change, "record_issue", record_issue)
+    monkeypatch.setattr(change, "clear_issue", clear_issue)
     credit = AsyncMock(return_value=transaction_id)
     monkeypatch.setattr(change, "credit_request", credit)
     failed_ack = False
@@ -178,3 +182,8 @@ async def test_worker_retries_lost_acknowledgement_and_continues_other_requests(
     ]
     assert len(acknowledgements) == 1
     assert acknowledgements[0].args[1] == "/wallet-change/2/credited"
+    # The refused request is kept for staff; the credited one is cleared.
+    record_issue.assert_awaited_once()
+    assert record_issue.await_args.args[1]["request_id"] == 1
+    assert record_issue.await_args.args[2] == "Invalid test request"
+    assert clear_issue.await_args.args[1]["request_id"] == 2
