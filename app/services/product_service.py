@@ -66,6 +66,14 @@ _NOT_A_SALE = (
 )
 
 
+def _sourcing_group_filter(group: str):
+    if group == "external":
+        return BranchInventory.sourcing_group.in_(("external_daily", "external_slow"))
+    if group == "unclassified":
+        return BranchInventory.sourcing_group.is_(None)
+    return BranchInventory.sourcing_group == group
+
+
 class ProductService:
     """Service class for product operations."""
 
@@ -137,6 +145,7 @@ class ProductService:
         sub_brand: Optional[str] = None,
         catalog_branch_id: Optional[UUID] = None,
         branch_inventory_only: bool = False,
+        sourcing_group: Optional[str] = None,
         movement: Optional[str] = None,
         stock_state: Optional[str] = None,
         on_quick_sale: Optional[bool] = None,
@@ -165,6 +174,8 @@ class ProductService:
                 BranchInventory.product_id == Product.product_id,
                 BranchInventory.branch_id == catalog_branch_id,
             ))
+            if sourcing_group:
+                query = query.where(_sourcing_group_filter(sourcing_group))
             if is_active is not None:
                 active_in_branch = Product.is_active.is_(True) & BranchInventory.is_active.is_(True)
                 query = query.where(active_in_branch if is_active else ~active_in_branch)
@@ -1672,12 +1683,8 @@ class ProductService:
                 BranchInventory.stock_quantity > BranchInventory.low_stock_threshold
             )
 
-        if sourcing_group == "external":
-            query = query.where(BranchInventory.sourcing_group.in_(("external_daily", "external_slow")))
-        elif sourcing_group == "unclassified":
-            query = query.where(BranchInventory.sourcing_group.is_(None))
-        elif sourcing_group:
-            query = query.where(BranchInventory.sourcing_group == sourcing_group)
+        if sourcing_group:
+            query = query.where(_sourcing_group_filter(sourcing_group))
 
         count_q = select(func.count()).select_from(query.subquery())
         total = (await db.execute(count_q)).scalar() or 0

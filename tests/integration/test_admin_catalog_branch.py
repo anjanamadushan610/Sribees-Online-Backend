@@ -146,3 +146,33 @@ async def test_super_admin_branch_catalog_reports_shelf_stock_and_branch_prices(
     manager = await make_admin("branch_manager", api=api)
     row = _row(await _list(api, manager, branch_id=str(uuid.uuid4())), pid)
     assert row is not None and row["branch_price"] == 460
+
+
+async def test_catalog_source_filter_keeps_unclassified_separate(api, db, world, make_admin, make_product):
+    from sqlalchemy import update
+
+    from app.models.product import BranchInventory
+
+    products = {
+        "store": await make_product(stock=0),
+        "external_daily": await make_product(stock=8),
+        "external_slow": await make_product(stock=0),
+        None: await make_product(stock=0),
+    }
+    for source, product_id in products.items():
+        await db.execute(update(BranchInventory).where(
+            BranchInventory.branch_id == world.branch_id, BranchInventory.product_id == product_id,
+        ).values(sourcing_group=source))
+    await db.commit()
+
+    admin = await make_admin("super_admin", api=api)
+    for source, expected in (("store", {"store"}), ("external", {"external_daily", "external_slow"})):
+        rows = await _list(api, admin, branch_id=str(world.branch_id), sourcing_group=source)
+        found = {group for group, product_id in products.items() if _row(rows, product_id)}
+        assert found == expected
+        assert all(row["sourcing_group"] in expected for row in rows)
+
+    response = await api.get(
+        "/api/v1/admin/products", headers=admin.headers, params={"sourcing_group": "store"}
+    )
+    assert response.status_code == 400
