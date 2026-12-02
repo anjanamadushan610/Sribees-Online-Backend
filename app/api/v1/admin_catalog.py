@@ -16,7 +16,7 @@ frontend RoleGuard as defense-in-depth.
 Prefix "/admin" is applied by app/api/v1/router.py — do not repeat it here.
 """
 from decimal import Decimal
-from typing import Optional
+from typing import Literal, Optional
 from uuid import UUID
 
 from fastapi import (
@@ -500,6 +500,7 @@ async def list_products(
     brand: Optional[str] = Query(None, max_length=100),
     sub_brand: Optional[str] = Query(None, max_length=100),
     branch_id: Optional[UUID] = Query(None, description="Super Admin branch inventory view"),
+    sourcing_group: Optional[Literal["store", "external"]] = None,
     category_id: Optional[str] = None,
     subcategory_id: Optional[str] = None,
     is_active: Optional[bool] = Query(None, description="Filter by status; omit for all"),
@@ -557,6 +558,11 @@ async def list_products(
             )
 
     offset = (page - 1) * limit
+    if sourcing_group is not None:
+        if not scope.is_super_admin:
+            raise HTTPException(403, "Only Super Admins can filter branch sourcing in the catalog.")
+        if branch_id is None:
+            raise HTTPException(400, "Choose a branch to filter by sourcing group.")
     branch_report = scope.is_super_admin and branch_id is not None
     branch_id = scope.resolve(branch_id if branch_report else None)
     products, total = await ProductService.get_all(
@@ -575,6 +581,7 @@ async def list_products(
         price_review_level=price_review_level,
         catalog_branch_id=branch_id,
         branch_inventory_only=branch_report,
+        sourcing_group=sourcing_group,
         movement=movement,
         stock_state=stock_state,
         on_quick_sale=on_quick_sale,
@@ -614,6 +621,7 @@ async def list_products(
         row["sub_brand"] = product.sub_brand
         row["stock_quantity"] = quantity
         if branch_report and inv is not None:
+            row["sourcing_group"] = inv.sourcing_group
             row["is_active"] = bool(product.is_active and inv.is_active)
             reserved = int(inv.reserved_quantity or 0)
             row["reserved_quantity"] = reserved
