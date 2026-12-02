@@ -57,12 +57,25 @@ class InventoryUpdateRequest(BaseModel):
         None,
         description="False hides the product in this branch even if globally active",
     )
+    ships_out_of_area: Optional[bool] = Field(
+        None,
+        description="False = not sold to addresses a partner courier delivers to (e.g. chilled goods)",
+    )
 
     @model_validator(mode="after")
     def _at_least_one(self) -> "InventoryUpdateRequest":
         if not self.model_fields_set:
             raise ValueError("Provide at least one field to update.")
+        if "ships_out_of_area" in self.model_fields_set and self.ships_out_of_area is None:
+            raise ValueError("ships_out_of_area must be true or false.")
         return self
+
+
+class ShipsOutOfAreaBulkRequest(BaseModel):
+    """Set the out-of-area switch on many rows of one branch at once."""
+
+    inventory_ids: list[UUID] = Field(..., min_length=1, max_length=2000)
+    ships_out_of_area: bool
 
 
 class BranchOverrideCreate(BaseModel):

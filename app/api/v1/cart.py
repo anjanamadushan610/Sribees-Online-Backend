@@ -27,6 +27,7 @@ from app.schemas.cart import (
 )
 from app.services import (
     coupon_presenter,
+    delivery_area_service,
     delivery_quote_service,
     offer_cap_service,
     stock_keeping,
@@ -61,6 +62,34 @@ async def _optional_branch_id(redis: Redis, current_user) -> Optional[UUID]:
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning(f"Could not resolve branch context for coupon check: {exc}")
     return None
+
+
+async def _guard_partner_area(db: AsyncSession, redis: Redis, request: Request, current_user, product_id) -> None:
+    """Refuse, at add time, an item the branch does not send to the shopper's
+    partner-carried area (checkout refuses it anyway; this says so early)."""
+    from app.services import branch_service
+    from app.utils.i18n import resolve_language
+
+    try:
+        context = await branch_service.get_branch_context(redis, str(current_user.user_id))
+        if not context or not context.get("branch_id"):
+            return
+        area = await delivery_area_service.area_for(
+            db, context.get("postal_city") or context.get("post_office"), context.get("district")
+        )
+        if not area.is_partner:
+            return
+        blocked = await delivery_area_service.not_shippable(db, UUID(context["branch_id"]), [product_id])
+    except Exception as exc:  # pragma: no cover - never break add-to-cart on a lookup
+        logger.warning(f"Partner-area check skipped: {exc}")
+        return
+    if blocked:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=delivery_area_service.refusal_text(
+                "item_not_shippable", resolve_language(request.headers.get("accept-language"))
+            ),
+        )
 
 
 async def _guard_offer_limit(
@@ -246,7 +275,14 @@ async def _priced(
         "cashback_earned": float(breakdown.cashback_earned),
         "total": float(breakdown.total),
     }
-    cart["delivery"] = delivery_quote_service.delivery_payload(quote, destination)
+    blocked = (
+        await delivery_area_service.not_shippable(
+            db, destination.branch_id, [item.get("product_id") for item in items]
+        )
+        if delivery_quote_service.area_of(destination).is_partner
+        else []
+    )
+    cart["delivery"] = delivery_quote_service.delivery_payload(quote, destination, blocked)
     return cart
 
 
@@ -356,6 +392,9 @@ async def add_to_cart(
                             )
                 except ValueError:
                     pass
+
+        if redis:
+            await _guard_partner_area(db, redis, request, current_user, data.product_id)
 
         await _guard_offer_limit(
             db, redis, current_user, data.product_id, data.variant_id, data.quantity, add=True

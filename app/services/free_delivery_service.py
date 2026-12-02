@@ -63,19 +63,28 @@ async def _live_grant(db, user_id: UUID, branch_id: Optional[UUID], subtotal: De
     )
 
 
-async def covering_source(db, user_id: UUID, branch_id: Optional[UUID], subtotal: Decimal) -> Optional[str]:
-    """Why delivery on this order is free (FROM_BRANCH or FROM_GRANT), or None."""
-    offer = await live_offer(db, branch_id)
+async def covering_source(
+    db, user_id: UUID, branch_id: Optional[UUID], subtotal: Decimal, *, partner_area: bool = False
+) -> Optional[str]:
+    """Why delivery on this order is free (FROM_BRANCH or FROM_GRANT), or None.
+
+    A branch's offer covers only the areas its courier's own riders deliver
+    (owner, 2026-12-02): a partner-carried parcel costs far more and the offer
+    was never priced for it. A Super Admin's grant to one customer still applies.
+    """
+    offer = None if partner_area else await live_offer(db, branch_id)
     if offer is not None and offer.min_order <= subtotal:
         return FROM_BRANCH
     return FROM_GRANT if await _live_grant(db, user_id, branch_id, subtotal) else None
 
 
-async def apply_to_quote(db, user_id, branch_id, subtotal, quote: DeliveryQuote) -> Optional[DeliveryQuote]:
+async def apply_to_quote(
+    db, user_id, branch_id, subtotal, quote: DeliveryQuote, *, partner_area: bool = False
+) -> Optional[DeliveryQuote]:
     """The quote with the charge waived, or None when nothing covers it."""
     if user_id is None or not quote.available or not quote.fee or quote.fee <= 0:
         return None
-    if await covering_source(db, user_id, branch_id, subtotal) is None:
+    if await covering_source(db, user_id, branch_id, subtotal, partner_area=partner_area) is None:
         return None
     return replace(quote, fee=Decimal("0.00"), original_fee=quote.fee, promotion=PROMOTION)
 

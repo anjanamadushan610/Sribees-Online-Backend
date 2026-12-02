@@ -145,7 +145,13 @@ async def compose(db, user: User) -> Tuple[str, dict, object]:
     """(template, params, per_lang_params) for this customer, as of now."""
     area, branch_id = await _served_area(db, user.user_id)
     name = first_name(user)
-    offer = await free_delivery_service.live_offer(db, branch_id) if branch_id else None
+    from app.services import delivery_area_service
+
+    # The branch offer is never promised where a partner courier delivers.
+    partner = area is not None and (await delivery_area_service.area_for(db, area)).is_partner
+    offer = (
+        await free_delivery_service.live_offer(db, branch_id) if branch_id and not partner else None
+    )
 
     params: dict = {"area": area or ""}
     ends_at = free_delivery_service.offer_ends_at(offer) if offer is not None else None

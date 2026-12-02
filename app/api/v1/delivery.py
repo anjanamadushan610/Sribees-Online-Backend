@@ -66,6 +66,25 @@ async def delivery_slots(
             },
         )
 
+    # A partner-carried area (Koombiyo) has no branch runs to choose from: the
+    # partner delivers in working days. Answered as data so the app shows the
+    # promise instead of an empty slot list ("configured" stays true).
+    from app.services import delivery_area_service
+
+    area = await delivery_area_service.area_for(
+        db, context.get("postal_city") or context.get("post_office"), context.get("district")
+    )
+    if area.is_partner:
+        return {
+            "success": True,
+            "data": {
+                "slots": [],
+                "branch": {"branchId": str(branch_id), "branchName": branch.name},
+                "configured": True,
+                "deliveryArea": area.to_dict(),
+            },
+        }
+
     # Tolerate a malformed row rather than 500ing the whole checkout: a bad
     # entry costs one slot, an exception costs the customer their order.
     runs = []
@@ -116,5 +135,6 @@ async def delivery_slots(
             # customer than "everything for today is closed". The app must not
             # show the same screen for both.
             "configured": bool(runs),
+            "deliveryArea": delivery_area_service.OWN_AREA.to_dict(),
         },
     }

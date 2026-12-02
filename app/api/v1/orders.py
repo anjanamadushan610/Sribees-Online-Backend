@@ -46,6 +46,7 @@ from app.schemas.order import (
 from app.services import (
     branch_service,
     courier_sync_service,
+    delivery_area_service,
     delivery_quote_service,
 )
 from app.services.app_settings_service import AppSettingsService
@@ -374,6 +375,9 @@ def format_order(
         # Courier tracking
         "courier_tracking_status": order.courier_tracking_status,
         "courier_waybill_number": order.courier_waybill_number,
+        "partner_courier": order.partner_courier,
+        "partner_tracking_no": order.partner_tracking_no,
+        "partner_tracking_url": order.partner_tracking_url,
         "delivery_slot_date": order.delivery_slot_date.isoformat() if order.delivery_slot_date else None,
         "delivery_slot_time": order.delivery_slot_time,
         "coupon_code": order.coupon_code,
@@ -618,6 +622,13 @@ async def create_order(
             },
             "message": message
         }
+    except delivery_area_service.PartnerAreaRefusal as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=delivery_area_service.refusal_text(
+                e.code, resolve_language(request.headers.get("accept-language"))
+            ),
+        )
     except CouponValidationError as e:
         # A coupon refusal in the customer's language, like every other.
         raise HTTPException(
@@ -780,7 +791,10 @@ async def quote_order(
 
         from app.services import order_gifts
 
-        gifts = await order_gifts.qualify(db, destination.branch_id, breakdown.subtotal, breakdown.discount, items)
+        gifts = await order_gifts.qualify(
+            db, destination.branch_id, breakdown.subtotal, breakdown.discount, items,
+            partner_area=delivery_quote_service.area_of(destination).is_partner,
+        )
         item_count = sum(i.get("quantity", 0) for i in quote_items)
 
         # Blended rate for display: with per-product cashback there is no single
@@ -801,7 +815,15 @@ async def quote_order(
                 "item_count": item_count,
                 "gifts": gifts,
                 "priced_lines": inventory_batches.quote_lines(items),
-                "delivery": delivery_quote_service.delivery_payload(delivery, destination),
+                "delivery": delivery_quote_service.delivery_payload(
+                    delivery,
+                    destination,
+                    await delivery_area_service.not_shippable(
+                        db, destination.branch_id, [item.get("product_id") for item in quote_items]
+                    )
+                    if delivery_quote_service.area_of(destination).is_partner
+                    else [],
+                ),
                 "coupon": (
                     {
                         "code": coupon_row.code if coupon_row else coupon_code_to_check,
@@ -985,6 +1007,9 @@ async def get_order_tracking(
             "courier_tracking_status": order.courier_tracking_status,
             "courier_waybill_number": order.courier_waybill_number,
             "courier_tracking_url": order.courier_tracking_url,
+            "partner_courier": order.partner_courier,
+            "partner_tracking_no": order.partner_tracking_no,
+            "partner_tracking_url": order.partner_tracking_url,
             "cod_collected": order.courier_cod_collected,
             "handover_verified": order.courier_handover_verified,
             "failure_note": order.courier_failure_note,

@@ -148,6 +148,23 @@ async def apply_shipment_payload(
         order.courier_pickup_location_name = payload["pickup_location_name"]
         changed = True
 
+    # Handed to a partner courier (Koombiyo) for a partner-carried area: the
+    # webhook's `partner` block, or the section 8 read's flat fields.
+    partner = payload.get("partner") if isinstance(payload.get("partner"), dict) else {}
+    partner_fields = {
+        "partner_courier": partner.get("courier") or payload.get("partner_courier"),
+        "partner_tracking_no": partner.get("tracking_no") or payload.get("partner_tracking_no"),
+        "partner_tracking_url": partner.get("tracking_url"),
+    }
+    for attr, value in partner_fields.items():
+        if isinstance(value, str) and value.strip():
+            value = value.strip()[:500 if attr == "partner_tracking_url" else 60]
+            if attr == "partner_tracking_url" and not value.startswith("https://"):
+                continue
+            if getattr(order, attr) != value:
+                setattr(order, attr, value)
+                changed = True
+
     handover = payload.get("handover")
     if isinstance(handover, dict):
         order.courier_handover_required = bool(handover.get("required"))

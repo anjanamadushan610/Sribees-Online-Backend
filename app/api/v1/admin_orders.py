@@ -403,6 +403,10 @@ def _courier_block(order: Order, *, branch_pickup_registered: bool = False) -> d
         "booking_status": order.courier_booking_status,
         "tracking_status": order.courier_tracking_status,
         "tracking_url": order.courier_tracking_url,
+        # Partner courier (Koombiyo) for a partner-carried area, once handed over.
+        "partner_courier": order.partner_courier,
+        "partner_tracking_no": order.partner_tracking_no,
+        "partner_tracking_url": order.partner_tracking_url,
         "tracking_updated_at": (
             order.courier_tracking_updated_at.isoformat()
             if order.courier_tracking_updated_at
