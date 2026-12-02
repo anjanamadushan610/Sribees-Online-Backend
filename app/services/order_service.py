@@ -2067,7 +2067,7 @@ class OrderService:
             return OrderService.CANCEL_BLOCKED
         # Handed to a partner courier: the parcel is no longer ours to recall,
         # and a refund now would leave the customer with the goods and the money.
-        if order.partner_tracking_no:
+        if getattr(order, "partner_tracking_no", None):
             return OrderService.CANCEL_BLOCKED
 
         in_transit = (
