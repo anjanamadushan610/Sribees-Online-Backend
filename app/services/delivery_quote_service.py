@@ -41,8 +41,10 @@ from app.services import (
     branch_service,
     courier_credentials,
     courier_location_service,
+    delivery_area_service,
     free_delivery_service,
 )
+from app.services.delivery_area_service import OWN_AREA, DeliveryArea
 from app.services.pricing_service import (
     DELIVERY_NO_ADDRESS,
     DELIVERY_NOT_SERVICEABLE,
@@ -63,6 +65,8 @@ class DeliveryDestination:
     address: Optional[Address]
     branch_id: Optional[UUID]
     postal_city_id: Optional[int]
+    # Our courier's riders, or a partner courier (delivery_area_service).
+    area: DeliveryArea = OWN_AREA
 
     @property
     def postal_city(self) -> Optional[str]:
@@ -109,6 +113,7 @@ async def destination_for(
         address=address,
         branch_id=mapping.branch_id if mapping is not None else None,
         postal_city_id=postal_city_id,
+        area=await delivery_area_service.area_for_address(db, address),
     )
 
 
@@ -240,7 +245,9 @@ async def quote_for_cart(
     if not eligible.available:
         return eligible, destination
     subtotal = delivery_subtotal(weighted)
-    waived = await free_delivery_service.apply_to_quote(db, user_id, destination.branch_id, subtotal, eligible)
+    waived = await free_delivery_service.apply_to_quote(
+        db, user_id, destination.branch_id, subtotal, eligible, partner_area=area_of(destination).is_partner
+    )
     applied = waived or await ReferralPromotionService.quote(db, user_id, subtotal, eligible)
     return replace(
         quote,
@@ -297,9 +304,25 @@ async def ordinary_delivery_quote(ordinary, items, full_quote, **destination):
     return await PricingService.quote_delivery(ordinary, **destination)
 
 
-def delivery_payload(quote: DeliveryQuote, destination: DeliveryDestination) -> dict:
-    """The ``delivery`` block the cart and checkout responses carry."""
+def area_of(destination) -> DeliveryArea:
+    """The destination's delivery area; OWN for a destination built without one."""
+    return getattr(destination, "area", None) or OWN_AREA
+
+
+def delivery_payload(
+    quote: DeliveryQuote,
+    destination: DeliveryDestination,
+    not_shippable_product_ids: Optional[List[str]] = None,
+) -> dict:
+    """The ``delivery`` block the cart and checkout responses carry.
+
+    ``area`` says who carries the parcel; for a partner area the app hides
+    cash on delivery (``codAvailable``), shows the partner's working days
+    instead of the branch's runs, and marks ``not_shippable_product_ids``.
+    """
     return {
+        "area": area_of(destination).to_dict(),
+        "not_shippable_product_ids": not_shippable_product_ids or [],
         "status": quote.status,
         "available": quote.available,
         "fee": float(quote.fee) if quote.fee is not None else None,

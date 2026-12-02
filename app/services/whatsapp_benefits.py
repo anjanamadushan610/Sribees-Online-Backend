@@ -46,7 +46,13 @@ async def free_delivery_summary(db, user, language):
         if redis
         else None
     )
-    if context and context.get("branch_id"):
+    from app.services import delivery_area_service
+
+    if (
+        context
+        and context.get("branch_id")
+        and not (await delivery_area_service.area_for_context(db, context)).is_partner
+    ):
         offer = await free_delivery_service.live_offer(db, UUID(context["branch_id"]))
         if offer:
             label = translated(

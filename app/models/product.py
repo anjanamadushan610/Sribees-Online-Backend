@@ -311,6 +311,17 @@ class BranchInventory(Base):
             "app_settings.referral_branch_max_percent for Branch Managers."
         ),
     )
+    ships_out_of_area = Column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default="true",
+        comment=(
+            "False = not sold to an address a partner courier delivers to "
+            "(post_office_directory.delivery_mode = 'partner'), e.g. chilled "
+            "goods that would not survive 2-4 days. Branch Manager's switch (mig 134)."
+        ),
+    )
     is_active = Column(
         Boolean,
         default=False,

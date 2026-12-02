@@ -49,7 +49,9 @@ async def get_rule(db):
     return GiftRule.model_validate_json(setting.value) if setting and setting.value else GiftRule()
 
 
-async def qualify(db, branch_id, subtotal, discount, paid_items):
+async def qualify(db, branch_id, subtotal, discount, paid_items, *, partner_area: bool = False):
+    """The free gifts this order earns. In a partner-courier area only gifts the
+    branch sends out of its own area (ships_out_of_area) are given."""
     if not branch_id:
         return []
     rule = await get_rule(db)
@@ -69,6 +71,7 @@ async def qualify(db, branch_id, subtotal, discount, paid_items):
             *gift_product_filter(),
             BranchInventory.branch_id == branch_id,
             BranchInventory.is_active.is_(True),
+            *((BranchInventory.ships_out_of_area.is_(True),) if partner_area else ()),
         ).order_by(Product.product_id)
     )).all()
     return [

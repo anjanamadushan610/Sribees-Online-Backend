@@ -74,6 +74,27 @@ class CoverageSyncResult:
         }
 
 
+def _delivery_fields(row: dict) -> dict:
+    """Who carries the last mile there, as SribeesExpress reports it.
+
+    A response without ``delivery_mode`` (an Express build from before partner
+    zones) stores NULL, which every reader treats as 'own' -- the behaviour
+    every postal city had before -- so the two deploys can land in any order.
+    """
+    mode = row.get("delivery_mode")
+    mode = mode if mode in ("own", "partner") else None
+
+    def _days(value) -> Optional[int]:
+        return value if isinstance(value, int) and 0 <= value <= 60 else None
+
+    return {
+        "delivery_mode": mode,
+        "partner_name": ((row.get("partner_name") or "").strip()[:60] or None) if mode == "partner" else None,
+        "eta_min_days": _days(row.get("eta_min_days")),
+        "eta_max_days": _days(row.get("eta_max_days")),
+    }
+
+
 def _norm(value: Optional[str]) -> str:
     """Their matching key: trimmed and case-folded, never fuzzy."""
     return (value or "").strip().casefold()
@@ -186,6 +207,7 @@ async def sync(db: AsyncSession) -> CoverageSyncResult:
                 is_active=True,
                 courier_postal_city_id=courier_id,
                 courier_synced_at=now,
+                **_delivery_fields(row),
             )
             db.add(entry)
             by_key[key] = entry
@@ -206,6 +228,10 @@ async def sync(db: AsyncSession) -> CoverageSyncResult:
         if entry.courier_postal_city_id != courier_id:
             entry.courier_postal_city_id = courier_id
             changed = True
+        for attr, value in _delivery_fields(row).items():
+            if getattr(entry, attr) != value:
+                setattr(entry, attr, value)
+                changed = True
         if not entry.is_active:
             entry.is_active = True
             result.reactivated += 1

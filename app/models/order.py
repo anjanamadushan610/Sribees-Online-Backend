@@ -161,6 +161,15 @@ class Order(Base):
     courier_tracking_updated_at = Column(DateTime(timezone=True), nullable=True)
     courier_booking_status = Column(String(20), default="pending")
     courier_tracking_url = Column(String(500), nullable=True)
+    # Set when SribeesExpress hands the parcel to a partner courier (Koombiyo)
+    # for a partner-carried postal area (migration 134): the customer follows
+    # it on the partner's site with this number.
+    # Who carries this order, fixed at checkout from the address's area:
+    # 'own' (our courier's riders) or 'partner'. NULL = placed before = 'own'.
+    delivery_mode = Column(String(10), nullable=True)
+    partner_courier = Column(String(60), nullable=True)
+    partner_tracking_no = Column(String(60), nullable=True)
+    partner_tracking_url = Column(String(500), nullable=True)
     courier_pickup_location_name = Column(String(255), nullable=True)
 
     # Delivery outcome as reported by SribeesExpress. This is the ONLY

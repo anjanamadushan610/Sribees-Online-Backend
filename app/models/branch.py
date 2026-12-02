@@ -288,6 +288,13 @@ class PostalCityDirectory(Base):
     courier_synced_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Who carries the last mile here, as SribeesExpress reports it (migration
+    # 134): 'own' = its riders, 'partner' = handed to ``partner_name``. NULL =
+    # not reported = 'own'. ``eta_*`` are working days for a partner area.
+    delivery_mode: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    partner_name: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)
+    eta_min_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    eta_max_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

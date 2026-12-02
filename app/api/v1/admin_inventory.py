@@ -37,6 +37,7 @@ from app.models.product import (
 from app.schemas.inventory import (
     BranchOverrideCreate,
     InventoryUpdateRequest,
+    ShipsOutOfAreaBulkRequest,
     SourcingFilter,
 )
 from app.services import branch_cashback, inventory_batches, supply_partner
@@ -101,6 +102,8 @@ def _format_inventory_row(inv: BranchInventory, product: Product, branch: Branch
         # (role-gated and capped), shown here so the table can display it.
         **describe_rates(product, inv),
         "is_on_sale": inv.is_on_sale,
+        # Branch Manager's switch: may this go to a partner-courier area (mig 134)?
+        "ships_out_of_area": inv.ships_out_of_area,
         # Stock
         "stock_quantity": stock,
         "sourcing_group": inv.sourcing_group,
@@ -519,6 +522,45 @@ async def receive_batch(
     batch_id = batch.batch_id
     await db.commit()
     return {"batch_id": batch_id}
+
+
+@router.post("/ships-out-of-area", response_model=dict,
+             dependencies=[Depends(require_permission("inventory", "update"))])
+async def set_ships_out_of_area(
+    body: ShipsOutOfAreaBulkRequest,
+    db: AsyncSession = Depends(get_db),
+    scope: BranchScope = Depends(inject_branch_filter),
+):
+    """
+    Switch "ships outside our own delivery area" on or off for many rows.
+
+    A partner courier (Koombiyo) carries orders to areas our courier's riders
+    do not reach; the Branch Manager decides what may go there (chilled goods
+    would not survive 2-4 days). Scoped admins may only touch their own
+    branch: a row of another branch is refused, and nothing is changed.
+    """
+    rows = (
+        await db.execute(
+            select(BranchInventory).where(BranchInventory.inventory_id.in_(body.inventory_ids))
+        )
+    ).scalars().all()
+    if len(rows) != len(set(body.inventory_ids)):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Some inventory items were not found.")
+    if not scope.is_super_admin and any(r.branch_id != scope.branch_id for r in rows):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only modify inventory for your own branch.",
+        )
+    changed = 0
+    for row in rows:
+        if row.ships_out_of_area != body.ships_out_of_area:
+            row.ships_out_of_area = body.ships_out_of_area
+            changed += 1
+    await db.commit()
+    logger.info(
+        f"[admin] ships_out_of_area={body.ships_out_of_area} on {changed}/{len(rows)} inventory row(s)"
+    )
+    return {"success": True, "data": {"updated": changed, "requested": len(rows)}}
 
 
 @router.put("/{inventory_id}", response_model=dict,

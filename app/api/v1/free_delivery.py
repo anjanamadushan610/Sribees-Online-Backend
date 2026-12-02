@@ -37,6 +37,12 @@ async def welcome_offer(
         context = await _get_branch_context_for_request(redis, request, current_user)
     except HTTPException:
         return {"success": True, "data": None}  # no location chosen yet
+    from app.services import delivery_area_service
+
+    # The branch offer covers only our own riders' areas: no popup promising
+    # it to someone a partner courier delivers to.
+    if (await delivery_area_service.area_for_context(db, context)).is_partner:
+        return {"success": True, "data": None}
     offer = await free_delivery_service.welcome_offer(
         db, current_user.user_id if current_user else None, UUID(context["branch_id"])
     )

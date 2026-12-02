@@ -41,6 +41,7 @@ from app.schemas.order import (
 from app.services import (
     courier_credentials,
     courier_location_service,
+    delivery_area_service,
     delivery_quote_service,
     delivery_verification_service,
     festival_offer,
@@ -548,6 +549,15 @@ class OrderService:
                 "not_serviceable", DELIVERY_MESSAGES["not_serviceable"]
             )
 
+        # A partner-carried area (Koombiyo) takes no cash on delivery and none
+        # of the lines the branch keeps for its own riders' areas. Refused here,
+        # before any quote is confirmed or gateway opened.
+        delivery_area = await delivery_area_service.area_for_address(db, address)
+        await delivery_area_service.check_order(
+            db, delivery_area, branch_id=branch_id, payment_method=data.payment_method,
+            product_ids=[item.get("product_id") for item in priced_items],
+        )
+
         # The courier quote is made on behalf of the fulfilling branch -- a
         # branch with its own SribeesExpress account is priced by that account,
         # from its registered postal city; one on the shared account key names
@@ -586,6 +596,7 @@ class OrderService:
 
             gifts = await order_gifts.qualify(
                 db, branch_id, breakdown.subtotal, breakdown.discount, priced_items,
+                partner_area=delivery_area.is_partner,
             )
             if data.expected_gifts is not None and {
                 (str(item.product_id), item.quantity) for item in data.expected_gifts
@@ -609,7 +620,9 @@ class OrderService:
         eligible_delivery_fee = ordinary_quote.fee
         subtotal = breakdown.subtotal
         free_delivery = (
-            await free_delivery_service.covering_source(db, user_id, branch_id, subtotal)
+            await free_delivery_service.covering_source(
+                db, user_id, branch_id, subtotal, partner_area=delivery_area.is_partner
+            )
             if eligible_delivery_fee > 0
             else None
         )
@@ -687,6 +700,7 @@ class OrderService:
             user_id=user_id,
             order_number=order_number,
             branch_id=branch_id,
+            delivery_mode=delivery_area.mode,
             subtotal=breakdown.subtotal,
             tax_amount=breakdown.tax,
             shipping_amount=breakdown.delivery_fee,
@@ -2050,6 +2064,10 @@ class OrderService:
             OrderStatus.CANCELLED.value,
         )
         if order.status in terminal:
+            return OrderService.CANCEL_BLOCKED
+        # Handed to a partner courier: the parcel is no longer ours to recall,
+        # and a refund now would leave the customer with the goods and the money.
+        if order.partner_tracking_no:
             return OrderService.CANCEL_BLOCKED
 
         in_transit = (

@@ -45,7 +45,12 @@ def is_code_eligible(order: Order) -> bool:
     Not a preference -- SribeesExpress rejects a code on a COD shipment with a
     ``400``, so sending one would fail the whole booking (contract section 7).
     """
-    return order.payment_method != PaymentMethodEnum.COD.value
+    # Our own riders only (owner, 2026-12-03): a partner courier (Koombiyo)
+    # never asks for our code, so a partner-area order gets none.
+    return (
+        order.payment_method != PaymentMethodEnum.COD.value
+        and (getattr(order, "delivery_mode", None) or "own") != "partner"
+    )
 
 
 # Past these the code has nothing left to do: the parcel is with the customer,
