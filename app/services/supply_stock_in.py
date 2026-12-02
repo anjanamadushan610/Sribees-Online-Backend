@@ -12,6 +12,7 @@ Goods received in Sribees Supply, added to a branch's stock (owner, 2026-11-26).
   gets one only when staff typed a price different from today's; then the stock already
   there becomes its own "Opening stock" batch at the old price, as the admin screen does.
   Otherwise the count just goes up and pricing keeps working as before.
+* The product becomes one of the branch's **Our Store** products (``sourcing_group``).
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from decimal import Decimal
 
 from loguru import logger
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -118,6 +119,7 @@ async def apply(db: AsyncSession, branch_id: uuid.UUID, receipt_no: str, line: L
             await db.rollback()
             return {**done, "status": "already"}
         batch_id = await _add(db, branch_id, receipt_no, line)
+        await _mark_our_store(db, branch_id, line.product_id)
         if batch_id is not None:
             taken = await db.get(SupplyStockReceipt, line.line_id)
             taken.batch_id = batch_id
@@ -190,6 +192,18 @@ async def _add(db: AsyncSession, branch_id, receipt_no: str, line: Line) -> uuid
         listed_price=listed, selling_price=selling, lot_code=receipt_no[:80],
         expires_on=line.expires_on)
     return batch.batch_id
+
+
+async def _mark_our_store(db: AsyncSession, branch_id, product_id) -> None:
+    """A product the branch received through Supply is one of its Our Store products
+    (owner, 2026-12-02), even when it was an Other Products item before. Runs after
+    ``_add``, which already holds the branch row's lock in every stock mode."""
+    await db.execute(
+        update(BranchInventory)
+        .where(BranchInventory.branch_id == branch_id,
+               BranchInventory.product_id == product_id,
+               BranchInventory.sourcing_group.is_distinct_from("store"))
+        .values(sourcing_group="store"))
 
 
 def _plus(have, more: int) -> int:

@@ -121,6 +121,23 @@ async def test_a_branch_without_the_product_gets_a_hidden_row(api, db, world, ma
     assert (row.stock_quantity, row.is_active) == (4, False)
 
 
+async def test_received_goods_become_our_store(api, db, world, make_product):
+    branch = world.branch_id
+    other, refused, fresh = [await make_product(price="250.00", stock=3) for _ in range(3)]
+    for product in (other, refused):
+        (await _row(db, branch, product)).sourcing_group = "external_daily"
+    await db.execute(BranchInventory.__table__.delete().where(BranchInventory.product_id == fresh))
+    await db.commit()
+
+    r = await _send(api, branch, _line(other, 2), _line(fresh, 1),
+                    _line(refused, 1, listed_price="200.00", selling_price="280.00"))
+    assert [x["status"] for x in r] == ["added", "added", "refused"], r
+    assert (await _row(db, branch, other)).sourcing_group == "store"
+    assert (await _row(db, branch, fresh)).sourcing_group == "store"
+    # a refused line changes nothing, the tag included
+    assert (await _row(db, branch, refused)).sourcing_group == "external_daily"
+
+
 async def test_loose_and_packed_goods(api, db, world, make_product):
     branch = world.branch_id
     loose, packed = await make_product(stock=0), await make_product(stock=0)
@@ -141,6 +158,7 @@ async def test_loose_and_packed_goods(api, db, world, make_product):
     assert (await db.scalar(select(BranchVariantInventory.stock_quantity).where(
         BranchVariantInventory.variant_id == pack_id))) == 6
     assert (await _row(db, branch, packed)).stock_quantity == 6
+    assert {(await _row(db, branch, p)).sourcing_group for p in (loose, packed)} == {"store"}
 
     r = await _send(api, branch, _line(loose, 1), _line(packed, 1),
                     _line(packed, 1, variant_id=str(kilo_id)), _line(uuid.uuid4(), 1))
