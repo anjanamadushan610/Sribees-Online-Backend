@@ -404,8 +404,21 @@ class ReferralService:
         # --- Referred by a professional partner ---------------------------
         if buyer.referred_by_partner_id is not None:
             partner = await db.get(Partner, buyer.referred_by_partner_id)
-            upline_id = partner.parent_partner_id if partner else None
-            has_upline = upline_id is not None and upline_id != buyer.referred_by_partner_id
+            if partner is None or not partner.is_active:
+                # A suspended Partner earns nothing on new orders (owner,
+                # 2026-12-03); their referred customers stay bound to them.
+                logger.info(
+                    f"Order {order.order_number}: referring Partner inactive; no commission"
+                )
+                return created
+            upline_id = partner.parent_partner_id
+            upline = await db.get(Partner, upline_id) if upline_id is not None else None
+            # An inactive upline is not paid: the direct Partner keeps the whole pool.
+            has_upline = (
+                upline is not None
+                and upline.is_active
+                and upline_id != buyer.referred_by_partner_id
+            )
             direct_lines, master_lines = (
                 build_shared_lines(sale_lines, policy.level2_share) if has_upline else (level1, [])
             )

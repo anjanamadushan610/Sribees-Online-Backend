@@ -77,7 +77,7 @@ async def test_customer_order_pays_direct_referrer_and_immediate_parent_only(mon
     # With A -> B (Master), B's own customer pays B + A.
     buyer_id, direct_id, parent_id, grandparent_id = uuid4(), uuid4(), uuid4(), uuid4()
     buyer = SimpleNamespace(user_id=buyer_id, referred_by_partner_id=direct_id, referred_by_user_id=None)
-    direct = SimpleNamespace(partner_id=direct_id, role=direct_role, parent_partner_id=parent_id)
+    direct = SimpleNamespace(partner_id=direct_id, role=direct_role, parent_partner_id=parent_id, is_active=True)
     db = AsyncMock()
     db.execute.return_value = MagicMock(scalar_one_or_none=lambda: None)
     db.get.side_effect = lambda model, identity: buyer if model is User else direct
@@ -91,6 +91,52 @@ async def test_customer_order_pays_direct_referrer_and_immediate_parent_only(mon
     assert sum(line.amount for row in rows for line in row['lines']) == Decimal('100.00')
     assert sum(line.amount for line in rows[1]['lines']) == Decimal(expected)
     assert all(row['beneficiary_partner_id'] != grandparent_id for row in rows)
-    assert db.get.await_count == 2  # The ancestor chain is never traversed.
+    assert db.get.await_count == 3  # buyer, direct, immediate parent: never the chain above.
+
+
+def _accrual_db(buyer, partners):
+    db = AsyncMock()
+    db.execute.return_value = MagicMock(scalar_one_or_none=lambda: None)
+    db.get.side_effect = lambda model, identity: buyer if model is User else partners.get(identity)
+    return db
+
+
+@pytest.mark.asyncio
+async def test_a_suspended_partner_earns_nothing_on_new_orders(monkeypatch):
+    buyer_id, direct_id, parent_id = uuid4(), uuid4(), uuid4()
+    buyer = SimpleNamespace(user_id=buyer_id, referred_by_partner_id=direct_id, referred_by_user_id=None)
+    partners = {
+        direct_id: SimpleNamespace(partner_id=direct_id, parent_partner_id=parent_id, is_active=False),
+        parent_id: SimpleNamespace(partner_id=parent_id, parent_partner_id=None, is_active=True),
+    }
+    sale = SaleLine(uuid4(), uuid4(), 'Test groceries', 1, Decimal('1000'), Decimal('0'), Decimal('10'))
+    monkeypatch.setattr(ReferralService, '_sale_lines', AsyncMock(return_value=[sale]))
+    add = AsyncMock(side_effect=lambda *args, **kwargs: kwargs)
+    monkeypatch.setattr(ReferralService, '_add_commission', add)
+    rows = await ReferralService.accrue_for_order(
+        _accrual_db(buyer, partners), SimpleNamespace(order_id=uuid4(), user_id=buyer_id, order_number='T-1'),
+        policy=LevelPolicy(Decimal('0.25')),
+    )
+    assert rows == [] and add.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_a_suspended_upline_is_not_paid_and_the_partner_keeps_the_pool(monkeypatch):
+    buyer_id, direct_id, parent_id = uuid4(), uuid4(), uuid4()
+    buyer = SimpleNamespace(user_id=buyer_id, referred_by_partner_id=direct_id, referred_by_user_id=None)
+    partners = {
+        direct_id: SimpleNamespace(partner_id=direct_id, parent_partner_id=parent_id, is_active=True),
+        parent_id: SimpleNamespace(partner_id=parent_id, parent_partner_id=None, is_active=False),
+    }
+    sale = SaleLine(uuid4(), uuid4(), 'Test groceries', 1, Decimal('1000'), Decimal('0'), Decimal('10'))
+    monkeypatch.setattr(ReferralService, '_sale_lines', AsyncMock(return_value=[sale]))
+    add = AsyncMock(side_effect=lambda *args, **kwargs: kwargs)
+    monkeypatch.setattr(ReferralService, '_add_commission', add)
+    rows = await ReferralService.accrue_for_order(
+        _accrual_db(buyer, partners), SimpleNamespace(order_id=uuid4(), user_id=buyer_id, order_number='T-2'),
+        policy=LevelPolicy(Decimal('0.25')),
+    )
+    assert [(row['beneficiary_partner_id'], row['level']) for row in rows] == [(direct_id, 1)]
+    assert sum(line.amount for line in rows[0]['lines']) == Decimal('100.00')
 
 

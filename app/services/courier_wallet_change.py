@@ -10,12 +10,17 @@ from hashlib import sha256
 
 from loguru import logger
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert
 
 from app.config.database import async_session_maker
 from app.config.settings import settings
 from app.models.order import Order
-from app.models.wallet import CourierWalletCredit, WalletTransactionType
+from app.models.wallet import (
+    CourierWalletCredit,
+    CourierWalletCreditIssue,
+    WalletTransactionType,
+)
 from app.schemas.notification import NotificationTypeEnum
 from app.schemas.order import PaymentMethodEnum
 from app.services import courier_credentials
@@ -127,6 +132,49 @@ async def credit_request(db, target, payload):
     return transaction.transaction_id
 
 
+async def record_issue(target, payload, reason: str) -> None:
+    """Keep a refused request visible to staff (one row per request)."""
+    try:
+        request = PendingCredit.model_validate(payload)
+    except Exception:  # a malformed row: nothing sensible to store
+        return
+    async with async_session_maker() as db:
+        stmt = insert(CourierWalletCreditIssue).values(
+            source=source_reference(target, request),
+            request_id=request.request_id,
+            shipment_id=request.shipment_id,
+            merchant_order_ref=request.merchant_order_ref,
+            amount=request.amount,
+            reason=reason[:255],
+        )
+        await db.execute(
+            stmt.on_conflict_do_update(
+                index_elements=[CourierWalletCreditIssue.source],
+                set_={
+                    "reason": stmt.excluded.reason,
+                    "amount": stmt.excluded.amount,
+                    "last_seen_at": func.now(),
+                    "attempts": CourierWalletCreditIssue.attempts + 1,
+                },
+            )
+        )
+        await db.commit()
+
+
+async def clear_issue(target, payload) -> None:
+    try:
+        request = PendingCredit.model_validate(payload)
+    except Exception:
+        return
+    async with async_session_maker() as db:
+        await db.execute(
+            delete(CourierWalletCreditIssue).where(
+                CourierWalletCreditIssue.source == source_reference(target, request)
+            )
+        )
+        await db.commit()
+
+
 async def sweep_once():
     async with async_session_maker() as db:
         targets = await courier_credentials.all_targets(db)
@@ -154,8 +202,14 @@ async def process_targets(targets):
                                 "amount": str(payload["amount"]),
                             },
                         )
+                        await clear_issue(target, payload)
                     except asyncio.CancelledError:
                         raise
+                    except ValueError as exc:
+                        # Refused on our side: it will not fix itself. The
+                        # customer's change is owed until staff act on it.
+                        logger.warning(f"Courier wallet change refused: {exc}")
+                        await record_issue(target, payload, str(exc))
                     except Exception:
                         logger.exception(
                             "Courier wallet change request remains pending"
