@@ -172,3 +172,26 @@ async def test_app_bootstrap_endpoints(api):
     for path in ["/api/v1/app/app-config", "/api/v1/app/splash-config", "/api/v1/app/support-info", "/api"]:
         r = await api.get(path)
         assert r.status_code == 200, (path, r.text)
+
+
+async def test_quick_sale_shows_only_deals_in_stock(api, db, world, make_product):
+    """Owner, 2026-12-03: an out-of-stock item leaves the Quick Sale shelf."""
+    from sqlalchemy import update
+
+    from app.models.product import BranchInventory
+
+    in_stock = await make_product(price="100.00")
+    sold_out = await make_product(price="100.00", stock=0)
+    await db.execute(
+        update(BranchInventory)
+        .where(BranchInventory.product_id.in_([in_stock, sold_out]))
+        .values(is_on_sale=True, discount_percentage=20)
+    )
+    await db.commit()
+
+    headers = _device()
+    await _choose_location(api, world, headers)
+    r = await api.get("/api/v1/products/home-feed", params={"limit": 100}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert str(in_stock) in r.text
+    assert str(sold_out) not in r.text, "a sold-out deal must not be on Quick Sale"
