@@ -65,6 +65,21 @@ async def offer(db, world):
     await db.commit()
 
 
+@pytest.fixture(autouse=True)
+def _offer_clock_at_now(monkeypatch):
+    """The sweep runs at NOW; the branch offer's "still running?" check must
+    read the same clock, or these tests start failing the day the fixture's
+    offer really ends (2 December 2026)."""
+    from app.services import free_delivery_service
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW if tz is not None else NOW.replace(tzinfo=None)
+
+    monkeypatch.setattr(free_delivery_service, "datetime", _Clock)
+
+
 async def _customer(db, make_customer, *, hours_ago: float = 49, lang: str = "si", name: str = "niluka priyadarshani", **kw):
     who = await make_customer(**kw)
     row = await db.get(User, who.user_id)
