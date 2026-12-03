@@ -140,6 +140,21 @@ _ORDER_TITLE = {
 
 # key → {"title": {lang: str}, "message": {lang: str}, "standalone": bool}
 TEMPLATES: Dict[str, dict] = {
+    # A super admin added money to the customer's wallet from the admin web
+    # (owner, 2026-12-03; wallet_adjustment_service.py). Deductions never push.
+    "wallet.adjustment_credit": {
+        "standalone": True,
+        "title": {
+            "en": "Added to your Sribees Wallet",
+            "si": "ඔබේ Sribees Wallet එකට මුදල් බැර කළා",
+            "ta": "உங்கள் Sribees Wallet இல் சேர்க்கப்பட்டது",
+        },
+        "message": {
+            "en": "{amount} has been added to your Sribees Wallet. Use it on your next order.",
+            "si": "{amount} ක් ඔබේ Sribees Wallet එකට බැර කළා. ඊළඟ ඇණවුමේදී එය භාවිත කරන්න.",
+            "ta": "{amount} உங்கள் Sribees Wallet இல் சேர்க்கப்பட்டது. உங்கள் அடுத்த ஆர்டரில் பயன்படுத்துங்கள்.",
+        },
+    },
     "rider_wallet_change": {
         "title": {
             "en": "Change added to Sribees Wallet",

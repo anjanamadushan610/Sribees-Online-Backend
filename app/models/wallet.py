@@ -8,6 +8,7 @@ import enum
 import uuid
 
 from sqlalchemy import (
+    Boolean,
     Column,
     DateTime,
     ForeignKey,
@@ -141,4 +142,28 @@ class CourierWalletCredit(Base):
     transaction_id = Column(UUID(as_uuid=True), ForeignKey("wallet_transactions.transaction_id"),
                             unique=True, nullable=False)
     amount = Column(Numeric(12, 2), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class WalletAdjustment(Base):
+    """A super admin's manual wallet credit or debit from the admin web (mig 136).
+
+    The money itself is the linked ``wallet_transactions`` row; this row keeps
+    why (category + note), who, and the request's idempotency key so a double
+    click credits once.
+    """
+
+    __tablename__ = "wallet_adjustments"
+
+    adjustment_id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.user_id"), nullable=False, index=True)
+    transaction_id = Column(UUID(as_uuid=True), ForeignKey("wallet_transactions.transaction_id"),
+                            unique=True, nullable=False)
+    # promo_credit | goodwill_credit | correction_credit | correction_debit
+    category = Column(String(40), nullable=False)
+    amount = Column(Numeric(10, 2), nullable=False)
+    note = Column(Text, nullable=False)
+    admin_id = Column(UUID(as_uuid=True), ForeignKey("admins.admin_id"), nullable=True)
+    idempotency_key = Column(String(100), unique=True, nullable=True)
+    notified = Column(Boolean, nullable=False, default=False, server_default="false")
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

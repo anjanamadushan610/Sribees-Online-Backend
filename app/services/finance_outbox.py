@@ -63,12 +63,20 @@ class WalletReason:
     PARTNER_WALLET_TRANSFER = "partner_wallet_transfer"  # partner liability -> shopping wallet liability
     COMMISSION_CREDIT = "commission_credit"          # referral commission claimed
     COMMISSION_REVERSAL = "commission_reversal"      # paid commission taken back
+    # A super admin's manual adjustment in the admin web (2026-12-03); Finance
+    # books these to 6120 Marketing, never to order cashback.
+    PROMO_CREDIT = "promo_credit"
+    GOODWILL_CREDIT = "goodwill_credit"
+    CORRECTION_CREDIT = "correction_credit"
+    CORRECTION_DEBIT = "correction_debit"
 
     ALL = frozenset({
         RIDER_CASH_CHANGE, WALLET_PAYMENT, CANCEL_REFUND, CANCEL_DELIVERY_CHARGE, RETURN_REFUND, RETURN_FEE,
         PAYMENT_REFUND, CASHBACK_CREDIT, CASHBACK_REVERSAL, COMMISSION_CREDIT,
         COMMISSION_REVERSAL, PARTNER_WALLET_TRANSFER,
+        PROMO_CREDIT, GOODWILL_CREDIT, CORRECTION_CREDIT, CORRECTION_DEBIT,
     })
+    ADMIN_ADJUSTMENTS = frozenset({PROMO_CREDIT, GOODWILL_CREDIT, CORRECTION_CREDIT, CORRECTION_DEBIT})
 
 
 def enabled() -> bool:
@@ -134,7 +142,8 @@ async def wallet_movement(db, transaction, reason: Optional[str]) -> None:
             payload.update(partner_id=str(partner_id), partner_transfer_id=transaction.notes)
         db.add(_row("wallet.movement", transaction.order_id, payload))
     except Exception as exc:  # noqa: BLE001 -- ordinary historical writes remain best-effort
-        if reason in {WalletReason.PARTNER_WALLET_TRANSFER, WalletReason.RIDER_CASH_CHANGE}:
+        if reason in {WalletReason.PARTNER_WALLET_TRANSFER, WalletReason.RIDER_CASH_CHANGE,
+                      *WalletReason.ADMIN_ADJUSTMENTS}:
             raise
         logger.error(f"finance_outbox: wallet movement not recorded: {exc}")
 

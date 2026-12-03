@@ -27,6 +27,7 @@ from app.schemas.wallet import (
 )
 from app.services.loyalty_service import LoyaltyService
 from app.services.order_reward_service import OrderRewardService
+from app.services.wallet_adjustment_service import localized_title
 from app.services.wallet_service import WalletService
 from app.utils.i18n import resolve_language
 
@@ -109,6 +110,7 @@ async def get_loyalty(
 
 @router.get("/transactions", response_model=WalletTransactionsResponse)
 async def get_wallet_transactions(
+    request: Request,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     type: Optional[str] = Query(
@@ -119,6 +121,7 @@ async def get_wallet_transactions(
     current_user=Depends(get_current_user),
 ) -> WalletTransactionsResponse:
     """Get a paginated list of the user's wallet transactions (newest first)."""
+    lang = _lang(request)
     try:
         transactions, total = await WalletService.get_transactions(
             db,
@@ -132,7 +135,9 @@ async def get_wallet_transactions(
             WalletTransactionResponse(
                 transaction_id=str(tx.transaction_id),
                 type=tx.type,
-                title=tx.title,
+                # An admin adjustment's title is fixed per category and shown
+                # in the reader's language; every other row keeps its own.
+                title=localized_title(tx.reason, lang) or tx.title,
                 amount=float(tx.amount),
                 balance_after=float(tx.balance_after)
                 if tx.balance_after is not None

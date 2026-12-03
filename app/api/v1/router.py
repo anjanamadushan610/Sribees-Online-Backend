@@ -21,6 +21,7 @@ from app.api.v1 import (
     admin_coupons,
     admin_courier,
     admin_customer_promos,
+    admin_customer_wallet,
     admin_dashboard,
     admin_inventory,
     admin_location_rollout,
@@ -378,6 +379,14 @@ router.include_router(
     admin_customer_promos.router,
     prefix="/admin/customers",
     tags=["Admin Customer Promos"],
+)
+
+# Admin customer wallet (/admin/customers/{id}/wallet): customers:read to see
+# it, super_admin only to add or deduct money (owner, 2026-12-03).
+router.include_router(
+    admin_customer_wallet.router,
+    prefix="/admin/customers",
+    tags=["Admin Customer Wallet"],
 )
 
 # Admin Coupons (/admin/coupons) — Promotions management.

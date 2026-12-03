@@ -95,7 +95,12 @@ from app.models.user import (
     User,
     UserPhoneChangeHistory,
 )
-from app.models.wallet import Wallet, WalletTransaction, WalletTransactionType
+from app.models.wallet import (
+    Wallet,
+    WalletAdjustment,
+    WalletTransaction,
+    WalletTransactionType,
+)
 from app.models.whatsapp import WhatsAppConversation, WhatsAppReply
 from app.models.wishlist import WishlistItem
 
@@ -185,6 +190,7 @@ __all__ = [
     "PaymentStatus",
     # Wallet models
     "Wallet",
+    "WalletAdjustment",
     "WalletTransaction",
     "WalletTransactionType",
     # Notification models
