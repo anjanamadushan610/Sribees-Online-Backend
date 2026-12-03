@@ -186,6 +186,9 @@ async def _validate_and_cleanup_coupon(
             user_has_completed_order=had_completed,
             user_points=await LoyaltyService.get_points(db, current_user.user_id),
             user_phone=current_user.phone,
+            invite_state=await CouponService.invite_fact(
+                db, coupon, current_user.user_id, applied_branch_id
+            ),
         )
 
         if coupon and cart.get("coupon"):
@@ -617,6 +620,9 @@ async def apply_coupon(
             user_has_completed_order=had_completed,
             user_points=await LoyaltyService.get_points(db, current_user.user_id),
             user_phone=current_user.phone,
+            invite_state=await CouponService.invite_fact(
+                db, coupon, current_user.user_id, applied_branch_id
+            ),
         )
 
         # Apply using the DATABASE discount values (client input ignored).

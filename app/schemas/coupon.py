@@ -22,7 +22,8 @@ def _validate_discount(discount_type: CouponDiscountType, value: Decimal) -> Non
         raise ValueError("Percentage discount cannot exceed 100")
 
 
-TargetCustomerType = Literal["all", "specific", "tier"]
+# 'invited': customers who joined with an invite code (owner, 2026-12-03).
+TargetCustomerType = Literal["all", "specific", "tier", "invited"]
 
 
 class WhitelistedCustomerIn(BaseModel):

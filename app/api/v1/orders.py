@@ -769,6 +769,9 @@ async def quote_order(
                     user_has_completed_order=had_completed,
                     user_points=await LoyaltyService.get_points(db, current_user.user_id),
                     user_phone=current_user.phone,
+                    invite_state=await CouponService.invite_fact(
+                        db, coupon_row, current_user.user_id, branch_id
+                    ),
                 )
             except CouponValidationError as exc:
                 quote_coupon = None

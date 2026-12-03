@@ -474,6 +474,36 @@ async def _apply_audience(
     coupon.target_customer_type = target
 
 
+def _check_invite(coupon: Coupon) -> None:
+    """
+    An invite coupon (docs/plans/invite-coupon.md) is one code for every
+    customer who joined with an invite code, so it may cost an open-ended
+    amount: a budget is required. It must not be first-order-only -- it
+    waits for the second order whenever a first-order coupon is open, so the
+    customer gets both -- and it is listed in Offers (only to those customers).
+    """
+    if (coupon.target_customer_type or "all") != "invited":
+        return
+    if coupon.budget_cap is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="An invite coupon needs a Total campaign budget.",
+        )
+    if coupon.first_order_only:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "An invite coupon cannot be First order only: when a first-order "
+                "coupon is open it waits for the customer's second order by itself."
+            ),
+        )
+    if not coupon.is_public:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="An invite coupon must be Public (it is shown only to invited customers).",
+        )
+
+
 def _check_notify(coupon: Coupon) -> None:
     """The announcement push carries the code, so a hidden code may only be
     sent to the customers it was made for (owner, 2026-11-13)."""
@@ -739,9 +769,15 @@ async def create_coupon(
     db.add(coupon)
     await db.flush()
     await _sync_eligibility(db, coupon, data.category_ids, data.product_ids)
+    if data.target_customer_type == "invited" and data.min_tier_id is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="An invite coupon cannot also be for a loyalty level.",
+        )
     # A level alone still means 'tier', as it did before the choice was stored.
     target = "tier" if data.min_tier_id is not None else data.target_customer_type
     await _apply_audience(db, coupon, target, data.whitelisted_customers)
+    _check_invite(coupon)
     _check_notify(coupon)
     await db.commit()
     await db.refresh(coupon)
@@ -821,6 +857,11 @@ async def update_coupon(
         if key in fields and fields[key] is None:
             fields.pop(key)
     if fields.get("min_tier_id") is not None:
+        if (target or coupon.target_customer_type) == "invited":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="An invite coupon cannot also be for a loyalty level.",
+            )
         await _require_tier(db, fields["min_tier_id"])
 
     for key, value in fields.items():
@@ -833,6 +874,7 @@ async def update_coupon(
     if target is None and "min_tier_id" in fields:
         target = "tier" if coupon.min_tier_id is not None else None
     await _apply_audience(db, coupon, target, data.whitelisted_customers)
+    _check_invite(coupon)
     _check_notify(coupon)
 
     await db.commit()

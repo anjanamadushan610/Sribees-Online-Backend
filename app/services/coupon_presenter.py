@@ -46,6 +46,7 @@ _COPY: dict[str, dict[str, str]] = {
         "term.max_discount": "Max discount Rs. {amount}",
         "term.valid_until": "Valid till {date}",
         "term.first_order": "First order only",
+        "term.invited": "For friends who joined with an invite code",
         "term.categories": "Only on {names}",
         "term.products": "Selected products only",
         "term.per_user_once": "Once per customer",
@@ -61,6 +62,8 @@ _COPY: dict[str, dict[str, str]] = {
         "reason.per_user_limit": "You have already used this coupon.",
         "reason.first_order": "Only on your first order.",
         "reason.not_whitelisted": "This offer is for selected customers.",
+        "reason.not_invited": "This offer is for customers who joined with an invite code.",
+        "reason.invite_second_order": "Saved for your second order.",
         "reason.tier": "For {level} members and above.",
         "reason.min_order": "Add Rs. {amount} more to unlock this offer.",
         "reason.min_order_restricted": "Add Rs. {amount} more of eligible items to unlock this offer.",
@@ -98,6 +101,7 @@ _COPY: dict[str, dict[str, str]] = {
         "term.max_discount": "උපරිම වට්ටම රු. {amount}",
         "term.valid_until": "{date} දක්වා වලංගුයි",
         "term.first_order": "පළමු ඇණවුමට පමණයි",
+        "term.invited": "Invite code එකෙන් එක්වූ යාළුවන්ට",
         "term.categories": "{names} සඳහා පමණයි",
         "term.products": "තෝරාගත් භාණ්ඩ සඳහා පමණයි",
         "term.per_user_once": "එක් පාරිභෝගිකයෙකුට එක් වරක්",
@@ -113,6 +117,8 @@ _COPY: dict[str, dict[str, str]] = {
         "reason.per_user_limit": "ඔබ මෙම කූපනය දැනටමත් භාවිත කර ඇත.",
         "reason.first_order": "ඔබේ පළමු ඇණවුමට පමණයි.",
         "reason.not_whitelisted": "මෙම දීමනාව තෝරාගත් පාරිභෝගිකයින් සඳහායි.",
+        "reason.not_invited": "මෙම දීමනාව invite code එකකින් එක්වූ පාරිභෝගිකයින් සඳහායි.",
+        "reason.invite_second_order": "ඔබේ දෙවෙනි ඇණවුමට වෙන් කර ඇත.",
         "reason.tier": "{level} සහ ඉහළ සාමාජිකයින් සඳහායි.",
         "reason.min_order": "මෙම දීමනාව ලබා ගැනීමට තව රු. {amount}ක් එකතු කරන්න.",
         "reason.min_order_restricted": "මෙම දීමනාව ලබා ගැනීමට සුදුසු භාණ්ඩ තව රු. {amount}ක් එකතු කරන්න.",
@@ -150,6 +156,7 @@ _COPY: dict[str, dict[str, str]] = {
         "term.max_discount": "அதிகபட்ச தள்ளுபடி ரூ. {amount}",
         "term.valid_until": "{date} வரை செல்லுபடியாகும்",
         "term.first_order": "முதல் ஆர்டருக்கு மட்டும்",
+        "term.invited": "Invite code மூலம் இணைந்த நண்பர்களுக்கு",
         "term.categories": "{names} க்கு மட்டும்",
         "term.products": "தேர்ந்தெடுக்கப்பட்ட பொருட்களுக்கு மட்டும்",
         "term.per_user_once": "ஒரு வாடிக்கையாளருக்கு ஒரு முறை",
@@ -165,6 +172,8 @@ _COPY: dict[str, dict[str, str]] = {
         "reason.per_user_limit": "இந்த கூப்பனை நீங்கள் ஏற்கனவே பயன்படுத்திவிட்டீர்கள்.",
         "reason.first_order": "உங்கள் முதல் ஆர்டருக்கு மட்டும்.",
         "reason.not_whitelisted": "இந்த சலுகை தேர்ந்தெடுக்கப்பட்ட வாடிக்கையாளர்களுக்கு மட்டும்.",
+        "reason.not_invited": "இந்த சலுகை invite code மூலம் இணைந்த வாடிக்கையாளர்களுக்கு மட்டும்.",
+        "reason.invite_second_order": "உங்கள் இரண்டாவது ஆர்டருக்காக சேமிக்கப்பட்டுள்ளது.",
         "reason.tier": "{level} மற்றும் அதற்கு மேற்பட்ட உறுப்பினர்களுக்கு மட்டும்.",
         "reason.min_order": "இந்த சலுகையைப் பெற மேலும் ரூ. {amount} சேர்க்கவும்.",
         "reason.min_order_restricted": "இந்த சலுகையைப் பெற தகுதியான பொருட்களை மேலும் ரூ. {amount} சேர்க்கவும்.",
@@ -329,6 +338,8 @@ def terms(
 
     if coupon.first_order_only:
         lines.append(text(lang, "term.first_order"))
+    if (getattr(coupon, "target_customer_type", None) or "all") == "invited":
+        lines.append(text(lang, "term.invited"))
     if coupon.per_user_limit:
         lines.append(
             text(lang, "term.per_user_once")
@@ -393,6 +404,7 @@ def evaluate(
     user_points: Optional[int] = None,
     user_redemptions: Optional[int] = None,
     user_has_completed_order: Optional[bool] = None,
+    invite_state: Optional[str] = None,
 ) -> Evaluation:
     """
     Run checkout's own rules against *items*.
@@ -420,6 +432,7 @@ def evaluate(
             user_has_completed_order=user_has_completed_order,
             user_points=user_points,
             user_phone=user_phone,
+            invite_state=invite_state,
         )
     except CouponValidationError as exc:
         error = exc
