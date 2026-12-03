@@ -185,6 +185,14 @@ async def adjust_customer_wallet(
         result = await adjustments.find_by_key(db, idempotency_key)
         if result is None:
             raise
+        if (
+            result.adjustment.user_id != user_id
+            or result.adjustment.category != body.category
+            or Decimal(result.adjustment.amount) != body.amount
+        ):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={
+                "code": "idempotency_conflict",
+                "message": "This request key was already used for a different adjustment"})
     adjustment, transaction = result.adjustment, result.transaction
     # Plain values now: a rollback after a failed push expires the ORM rows.
     out = {

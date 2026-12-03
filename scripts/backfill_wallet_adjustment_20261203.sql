@@ -29,6 +29,7 @@ SELECT gen_random_uuid(), t.user_id, t.transaction_id, 'promo_credit', t.amount,
 FROM wallet_transactions t
 WHERE t.user_id = 'fafd75d0-4be2-402a-a754-6c4552fabde7'
   AND t.reason = 'promo_credit' AND t.type = 'earned' AND t.amount = 1500.00
+  AND t.order_id IS NULL
   AND NOT EXISTS (SELECT 1 FROM wallet_adjustments a WHERE a.transaction_id = t.transaction_id);
 
 -- The wallet.movement event apply_transaction would have staged, dated when
@@ -49,6 +50,7 @@ SELECT gen_random_uuid(), 'wallet.movement', NULL, t.created_at,
 FROM wallet_transactions t
 WHERE t.user_id = 'fafd75d0-4be2-402a-a754-6c4552fabde7'
   AND t.reason = 'promo_credit' AND t.type = 'earned' AND t.amount = 1500.00
+  AND t.order_id IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM finance_outbox o
       WHERE o.event_type = 'wallet.movement'
