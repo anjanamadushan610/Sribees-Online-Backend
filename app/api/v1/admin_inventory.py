@@ -40,7 +40,12 @@ from app.schemas.inventory import (
     ShipsOutOfAreaBulkRequest,
     SourcingFilter,
 )
-from app.services import batch_expiry, branch_cashback, inventory_batches, supply_partner
+from app.services import (
+    batch_expiry,
+    branch_cashback,
+    inventory_batches,
+    supply_partner,
+)
 from app.services.product_service import ProductService
 from app.services.referral_commission.rate_admin import describe_rates
 
