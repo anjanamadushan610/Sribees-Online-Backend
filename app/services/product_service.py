@@ -1564,6 +1564,10 @@ class ProductService:
                 Product.is_active.is_(True),
                 BranchInventory.is_active.is_(True),
                 BranchInventory.is_on_sale.is_(True),
+                # Owner, 2026-12-03: an item that is out of stock is not a
+                # deal anyone can take -- it leaves the Quick Sale shelf
+                # until it is restocked (same rule as every branch listing).
+                BranchInventory.stock_quantity > 0,
             )
             .order_by(eff_discount.desc())
             .limit(limit)
