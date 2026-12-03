@@ -40,6 +40,20 @@ class CouponValidationError(ValueError):
 # their coupon redemption and their share of the campaign budget.
 _VOID_STATUSES = ("cancelled", "refunded", "rto_initiated")
 
+# Where a customer stands with an "invited" coupon (target_customer_type
+# 'invited', owner 2026-12-03, docs/plans/invite-coupon.md):
+# - INVITE_OK: joined with an invite code and may use it now;
+# - INVITE_WAIT: joined with a code, but a first-order coupon is still theirs
+#   to use, so the invite coupon waits for the second order -- the customer
+#   gets both instead of losing one;
+# - INVITE_NO: no invite code, or the code was entered after they had already
+#   ordered (an existing customer is not a new invitee).
+INVITE_OK = "ok"
+INVITE_WAIT = "wait"
+INVITE_NO = "not_invited"
+# Orders that never happened, for the invite rules (as has_completed_order).
+INVITE_VOID_STATUSES = ("cancelled", "delivery_failed", "rto_initiated")
+
 
 def _as_aware_utc(dt: datetime) -> datetime:
     """Coerce a possibly-naive datetime to timezone-aware UTC for comparison."""
@@ -231,6 +245,131 @@ class CouponService:
             filters.append(Order.branch_id == branch_id)
         return bool(await db.scalar(select(Order.order_id).where(*filters).limit(1)))
 
+    # ------------------------------------------------------------------
+    # Invite coupons (target_customer_type 'invited')
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def is_invite_coupon(coupon: Coupon) -> bool:
+        return (getattr(coupon, "target_customer_type", None) or "all") == "invited"
+
+    @staticmethod
+    async def invite_state(
+        db: AsyncSession,
+        user_id: Optional[UUID],
+        branch_id: Optional[UUID] = None,
+        *,
+        first_order_coupons: Optional[list] = None,
+    ) -> str:
+        """
+        INVITE_OK / INVITE_WAIT / INVITE_NO for this customer (see the
+        constants). ``branch_id`` is the branch the order would go to; it
+        decides which first-order coupons count for INVITE_WAIT (None = any).
+        ``first_order_coupons`` lets a sweep over many customers pass
+        :meth:`first_order_coupons` once instead of loading it per customer.
+
+        Orders are counted as :meth:`has_completed_order` counts them:
+        cancelled, delivery-failed and returned-to-origin orders never happened.
+        """
+        if user_id is None:
+            return INVITE_NO
+        from app.models.order import Order
+        from app.models.user import User
+
+        row = (
+            await db.execute(
+                select(
+                    User.referred_by_user_id,
+                    User.referred_by_partner_id,
+                    User.referred_at,
+                    User.phone,
+                ).where(User.user_id == user_id)
+            )
+        ).first()
+        if row is None or (row.referred_by_user_id is None and row.referred_by_partner_id is None):
+            return INVITE_NO
+
+        live_order = select(Order.order_id).where(
+            Order.user_id == user_id, Order.status.notin_(INVITE_VOID_STATUSES)
+        )
+        # The code must have been entered before the customer's first order.
+        # referred_at is NULL only on very old bindings; those count as entered
+        # at sign-up.
+        if row.referred_at is not None and await db.scalar(
+            live_order.where(Order.created_at < row.referred_at).limit(1)
+        ):
+            return INVITE_NO
+        if await db.scalar(live_order.limit(1)):
+            return INVITE_OK  # their first order is behind them
+
+        if first_order_coupons is None:
+            first_order_coupons = await CouponService.first_order_coupons(db, branch_id)
+        if await CouponService._any_open_to(db, first_order_coupons, user_id, row.phone):
+            return INVITE_WAIT
+        return INVITE_OK
+
+    @staticmethod
+    async def first_order_coupons(db: AsyncSession, branch_id: Optional[UUID] = None) -> list:
+        """
+        First-order coupons anyone could still redeem now at this branch (None
+        = any branch): live, in date, budget and uses left. Private typed codes
+        count too -- a WELCOME code handed out on a flyer is still a first-order
+        coupon the customer would lose. Who among customers may use each is
+        :meth:`_any_open_to`.
+        """
+        now = datetime.now(timezone.utc)
+        stmt = select(Coupon).where(
+            Coupon.is_active.is_(True),
+            Coupon.first_order_only.is_(True),
+            Coupon.target_customer_type != "invited",
+            Coupon.valid_from <= now,
+            Coupon.valid_until >= now,
+        )
+        if branch_id is not None:
+            stmt = stmt.where(or_(Coupon.branch_id.is_(None), Coupon.branch_id == branch_id))
+        return [
+            c
+            for c in (await db.execute(stmt)).scalars().all()
+            if not c.is_budget_depleted
+            and (c.usage_limit is None or (c.used_count or 0) < c.usage_limit)
+        ]
+
+    @staticmethod
+    async def _any_open_to(
+        db: AsyncSession, coupons: list, user_id: UUID, phone: Optional[str]
+    ) -> bool:
+        """Is one of these first-order coupons this customer's to use: issued to
+        them or to nobody in particular, on its list if it has one, and from a
+        loyalty level they already hold (a level from 0 points holds everyone)."""
+        points: Optional[int] = None
+        for coupon in coupons:
+            if coupon.target_user_id is not None and coupon.target_user_id != user_id:
+                continue
+            if not CouponService.whitelist_allows(coupon, user_id, phone):
+                continue
+            if coupon.min_tier_id is not None:
+                tier = getattr(coupon, "min_tier", None)
+                if tier is None:
+                    continue
+                if points is None:
+                    from app.services.loyalty_service import LoyaltyService
+
+                    points = await LoyaltyService.get_points(db, user_id) or 0
+                if points < tier.min_points:
+                    continue
+            return True
+        return False
+
+    @staticmethod
+    async def invite_fact(
+        db: AsyncSession, coupon: Coupon, user_id: Optional[UUID], branch_id: Optional[UUID]
+    ) -> Optional[str]:
+        """The ``invite_state`` argument :meth:`validate` needs: looked up only
+        for an invite coupon, None (not needed) for any other."""
+        if not CouponService.is_invite_coupon(coupon):
+            return None
+        return await CouponService.invite_state(db, user_id, branch_id)
+
     @staticmethod
     async def get_by_code(db: AsyncSession, code: str) -> Optional[Coupon]:
         """Look up a coupon by code (case-insensitive)."""
@@ -251,6 +390,7 @@ class CouponService:
         user_has_completed_order: Optional[bool] = None,
         user_points: Optional[int] = None,
         user_phone: Optional[str] = None,
+        invite_state: Optional[str] = None,
     ) -> None:
         """
         Enforce all coupon rules. Raises :class:`CouponValidationError` with a
@@ -281,6 +421,8 @@ class CouponService:
           coupon (``min_tier_id``). Unlike the others this one fails CLOSED:
           a members-only coupon is refused when the caller did not say who is
           asking, because "we didn't check" must never mean "anyone may".
+        - ``invite_state`` -- :meth:`invite_fact` for an invite coupon. Fails
+          CLOSED as well: an invite coupon is refused unless it says INVITE_OK.
         """
         now = now or datetime.now(timezone.utc)
         now = _as_aware_utc(now)
@@ -352,6 +494,17 @@ class CouponService:
             raise CouponValidationError(
                 "This coupon is only for selected customers.", "not_whitelisted"
             )
+
+        if CouponService.is_invite_coupon(coupon):
+            if invite_state == INVITE_WAIT:
+                raise CouponValidationError(
+                    "This offer is for your second order.", "invite_second_order"
+                )
+            if invite_state != INVITE_OK:
+                raise CouponValidationError(
+                    "This offer is for customers who joined with an invite code.",
+                    "not_invited",
+                )
 
         if getattr(coupon, "min_tier_id", None) is not None:
             tier = getattr(coupon, "min_tier", None)

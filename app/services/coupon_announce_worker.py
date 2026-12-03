@@ -10,7 +10,11 @@ has budget left. Who:
   long as the coupon is live, so customers added later get theirs;
 * a Public "All customers" coupon -- the Push Campaigns audience: everyone
   for a network coupon, the customers a branch has served for a branch one;
-* a Public members-only coupon -- that audience, from the level up.
+* a Public members-only coupon -- that audience, from the level up;
+* an Invite coupon -- customers who joined with an invite code, each once it
+  is theirs to use now (so one waiting for the second order hears when it
+  opens). Swept like Specific Customers, so new invitees get theirs. A branch
+  invite coupon reaches only invitees that branch has served.
 
 "All" and members-only coupons are announced once (``coupons.announced_at``).
 A hidden-code coupon for everyone is never announced -- the admin endpoint
@@ -33,10 +37,11 @@ from app.config.database import async_session_maker
 from app.models.coupon import Coupon, CouponAnnouncement, CouponWhitelistEntry
 from app.models.loyalty import LoyaltyAccount, LoyaltyTier
 from app.models.notification import NotificationType
+from app.models.order import Order
 from app.models.user import User
 from app.services import notification_i18n
 from app.services.campaign_service import audience_filter
-from app.services.coupon_service import CouponService
+from app.services.coupon_service import INVITE_OK, INVITE_VOID_STATUSES, CouponService
 from app.services.notification_service import NotificationService
 
 SWEEP_SECONDS = 300
@@ -47,6 +52,11 @@ def can_announce(coupon: Coupon) -> bool:
     return bool(coupon.is_public) or (coupon.target_customer_type or "all") == "specific"
 
 
+def _swept(coupon: Coupon) -> bool:
+    """Audiences that grow while the coupon runs are swept for its whole life."""
+    return (coupon.target_customer_type or "all") in ("specific", "invited")
+
+
 async def due_coupons(db, now: datetime) -> list[Coupon]:
     rows = await db.execute(
         select(Coupon).where(
@@ -54,7 +64,10 @@ async def due_coupons(db, now: datetime) -> list[Coupon]:
             Coupon.is_active.is_(True),
             Coupon.valid_from <= now,
             Coupon.valid_until > now,
-            or_(Coupon.target_customer_type == "specific", Coupon.announced_at.is_(None)),
+            or_(
+                Coupon.target_customer_type.in_(("specific", "invited")),
+                Coupon.announced_at.is_(None),
+            ),
         )
     )
     return [c for c in rows.scalars().all() if not c.is_budget_depleted and can_announce(c)]
@@ -86,6 +99,43 @@ async def audience(db, coupon: Coupon) -> list:
             return []
         return list((await db.execute(select(User.user_id).where(live, or_(*match)))).scalars())
 
+    if (coupon.target_customer_type or "all") == "invited":
+        # Everyone invited for a network coupon. A branch coupon goes only to
+        # invitees that branch has served: a new invitee's branch is not known
+        # until they order, and a code that checkout refuses as "wrong branch"
+        # is worse than no push. A code typed after an earlier order never
+        # qualifies, so those are left out here rather than re-checked every sweep.
+        late = (
+            select(Order.order_id)
+            .where(
+                Order.user_id == User.user_id,
+                Order.status.notin_(INVITE_VOID_STATUSES),
+                Order.created_at < User.referred_at,
+            )
+            .exists()
+        )
+        return list(
+            (
+                await db.execute(
+                    select(User.user_id).where(
+                        audience_filter("offers", coupon.branch_id),
+                        or_(
+                            User.referred_by_user_id.is_not(None),
+                            User.referred_by_partner_id.is_not(None),
+                        ),
+                        ~late,
+                        # Someone who already used this code knows about it.
+                        ~select(Order.order_id)
+                        .where(
+                            Order.user_id == User.user_id,
+                            func.lower(Order.coupon_code) == coupon.code.lower(),
+                        )
+                        .exists(),
+                    )
+                )
+            ).scalars()
+        )
+
     stmt = select(User.user_id).where(audience_filter("offers", coupon.branch_id))
     if coupon.min_tier_id is not None:
         tier = await db.get(LoyaltyTier, coupon.min_tier_id)
@@ -111,7 +161,7 @@ async def _claim(db, coupon_id, user_id) -> bool:
     return claimed
 
 
-async def _can_use(db, coupon: Coupon, user_id) -> bool:
+async def _can_use(db, coupon: Coupon, user_id, first_order_coupons=None) -> bool:
     if coupon.per_user_limit:
         used = await CouponService.redemptions_by_user(db, coupon.code, user_id)
         if used >= coupon.per_user_limit:
@@ -120,6 +170,11 @@ async def _can_use(db, coupon: Coupon, user_id) -> bool:
         db, user_id, coupon.branch_id
     ):
         return False
+    if CouponService.is_invite_coupon(coupon):
+        state = await CouponService.invite_state(
+            db, user_id, coupon.branch_id, first_order_coupons=first_order_coupons
+        )
+        return state == INVITE_OK
     return True
 
 
@@ -135,8 +190,14 @@ async def announce(db, now: datetime) -> int:
                 )
             ).scalars()
         )
+        # Loaded once per sweep for every invitee, not once per invitee.
+        first_order = (
+            await CouponService.first_order_coupons(db, coupon.branch_id)
+            if CouponService.is_invite_coupon(coupon)
+            else None
+        )
         for user_id in await audience(db, coupon):
-            if user_id in already or not await _can_use(db, coupon, user_id):
+            if user_id in already or not await _can_use(db, coupon, user_id, first_order):
                 continue
             if not await _claim(db, coupon.coupon_id, user_id):
                 continue
@@ -155,7 +216,7 @@ async def announce(db, now: datetime) -> int:
                 data={"screen": "coupons", "coupon_code": coupon.code},
             )
             sent += 1
-        if (coupon.target_customer_type or "all") != "specific":
+        if not _swept(coupon):
             coupon.announced_at = now
             await db.commit()
     return sent

@@ -17,7 +17,7 @@ from app.config.redis import get_redis_client, get_redis_optional
 from app.core.dependencies import get_current_user, get_current_user_optional
 from app.models.coupon import Coupon
 from app.services import coupon_presenter
-from app.services.coupon_service import CouponService
+from app.services.coupon_service import INVITE_OK, INVITE_WAIT, CouponService
 from app.services.loyalty_service import LoyaltyService
 from app.utils.i18n import localized, resolve_language
 
@@ -140,13 +140,37 @@ def _serialize_coupon(
     }
 
 
-def _audience_allows(coupon: Coupon, current_user) -> bool:
-    """A 'specific' coupon is shown only to the customers on its list."""
+def _audience_allows(coupon: Coupon, current_user, invite: Optional[str] = None) -> bool:
+    """A 'specific' coupon is shown only to the customers on its list; an
+    'invited' one only to customers who joined with an invite code (``invite``
+    from :class:`_InviteLookup`; a waiting one is shown, locked)."""
+    if CouponService.is_invite_coupon(coupon):
+        return invite in (INVITE_OK, INVITE_WAIT)
     return CouponService.whitelist_allows(
         coupon,
         current_user.user_id if current_user else None,
         getattr(current_user, "phone", None),
     )
+
+
+class _InviteLookup:
+    """The customer's invite state for this request: looked up once, and only
+    when an invite coupon is actually in play."""
+
+    def __init__(self, db: AsyncSession, current_user, branch_id: Optional[UUID] = None):
+        self._db = db
+        self._user_id = current_user.user_id if current_user is not None else None
+        self._branch_id = branch_id
+        self._state: Optional[str] = None
+        self._known = False
+
+    async def __call__(self, coupon: Coupon) -> Optional[str]:
+        if not CouponService.is_invite_coupon(coupon):
+            return None
+        if not self._known:
+            self._state = await CouponService.invite_state(self._db, self._user_id, self._branch_id)
+            self._known = True
+        return self._state
 
 
 def _level_allows(coupon: Coupon, points: Optional[int]) -> bool:
@@ -210,9 +234,12 @@ async def get_available_coupons(
             else None
         )
 
+        invite = _InviteLookup(db, current_user, await _branch_id_for(redis, current_user))
         valid_coupons = []
         for c in coupons:
-            if not _level_allows(c, points) or not _audience_allows(c, current_user):
+            if not _level_allows(c, points) or not _audience_allows(
+                c, current_user, await invite(c)
+            ):
                 continue
             vu = _as_utc(c.valid_until)
             vf = _as_utc(c.valid_from)
@@ -284,9 +311,10 @@ async def get_collected_coupons(
         coupons = result.scalars().all()
         points = await LoyaltyService.get_points(db, current_user.user_id)
 
+        invite = _InviteLookup(db, current_user, await _branch_id_for(redis, current_user))
         user_coupons = []
         for c in coupons:
-            if _level_allows(c, points) and _audience_allows(c, current_user):
+            if _level_allows(c, points) and _audience_allows(c, current_user, await invite(c)):
                 user_redemptions = await CouponService.redemptions_by_user(
                     db, c.code, current_user.user_id
                 )
@@ -352,10 +380,16 @@ async def collect_coupon(
 
         # Checked here too, not only at checkout: an offer that sits in
         # My Coupons and then fails at payment is worse than being told now.
-        if not _audience_allows(coupon, current_user):
+        if not _audience_allows(
+            coupon, current_user, await _InviteLookup(db, current_user)(coupon)
+        ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="This offer is only for selected customers.",
+                detail=(
+                    "This offer is for customers who joined with an invite code."
+                    if CouponService.is_invite_coupon(coupon)
+                    else "This offer is only for selected customers."
+                ),
             )
         points = await LoyaltyService.get_points(db, current_user.user_id)
         if not _level_allows(coupon, points):
@@ -536,10 +570,11 @@ async def evaluate_coupons(
         applied_row = by_code.get(applied_code) or await CouponService.get_by_code(db, applied_code)
 
     points = await LoyaltyService.get_points(db, current_user.user_id) if current_user else None
+    invite = _InviteLookup(db, current_user, branch_id)
     candidates = [
         c
         for c in by_code.values()
-        if _level_allows(c, points) and _audience_allows(c, current_user)
+        if _level_allows(c, points) and _audience_allows(c, current_user, await invite(c))
     ]
     if applied_row is not None and all(c.coupon_id != applied_row.coupon_id for c in candidates):
         candidates.append(applied_row)
@@ -568,6 +603,7 @@ async def evaluate_coupons(
                 db, coupon.code, current_user.user_id
             ),
             "user_has_completed_order": had_completed,
+            "invite_state": await invite(coupon),
         }
 
     cards: list[dict] = []
@@ -669,11 +705,12 @@ async def _spotlight_candidates(db, redis, current_user, now: datetime) -> list:
     )
     points = await LoyaltyService.get_points(db, current_user.user_id)
     branch_id = await _branch_id_for(redis, current_user)
+    invite = _InviteLookup(db, current_user, branch_id)
     picked = []
     for c in rows.scalars().all():
         if not _in_window(c, now) or not _level_allows(c, points):
             continue
-        if not _audience_allows(c, current_user):
+        if not _audience_allows(c, current_user, await invite(c)):
             continue
         evaluation = coupon_presenter.evaluate(
             c,
@@ -686,6 +723,7 @@ async def _spotlight_candidates(db, redis, current_user, now: datetime) -> list:
             user_redemptions=await CouponService.redemptions_by_user(
                 db, c.code, current_user.user_id
             ),
+            invite_state=await invite(c),
         )
         # Browsing: an error here means the coupon can never be used by this
         # customer (used up, budget gone, ...) -- not worth a popup.
@@ -799,6 +837,7 @@ async def collect_many(
     lang = resolve_language(request.headers.get("accept-language"))
     now = datetime.now(timezone.utc)
     points = await LoyaltyService.get_points(db, current_user.user_id)
+    invite = _InviteLookup(db, current_user)
     saved: list[str] = []
     for raw in dict.fromkeys(c.strip().upper() for c in payload.codes if c and c.strip()):
         coupon = await CouponService.get_by_code(db, raw)
@@ -806,7 +845,9 @@ async def collect_many(
             continue
         if coupon.target_user_id is not None and coupon.target_user_id != current_user.user_id:
             continue
-        if not _audience_allows(coupon, current_user) or not _level_allows(coupon, points):
+        if not _audience_allows(coupon, current_user, await invite(coupon)) or not _level_allows(
+            coupon, points
+        ):
             continue
         await _add_collected_code(str(current_user.user_id), coupon.code)
         saved.append(coupon.code)

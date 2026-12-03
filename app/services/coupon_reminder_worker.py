@@ -23,7 +23,7 @@ from app.models.coupon import Coupon, CouponExpiryReminder
 from app.models.notification import NotificationType
 from app.models.user import User
 from app.services import notification_i18n
-from app.services.coupon_service import CouponService
+from app.services.coupon_service import INVITE_OK, CouponService
 from app.services.notification_service import NotificationService
 
 REMIND_BEFORE = timedelta(hours=3)
@@ -91,6 +91,12 @@ async def remind(db, redis, now: datetime) -> int:
             if coupon.target_user_id is not None and coupon.target_user_id != user.user_id:
                 continue
             if await CouponService.redemptions_by_user(db, coupon.code, user.user_id):
+                continue
+            # An invite coupon reminds only someone who may use it now; not
+            # claimed, so a customer whose coupon stops waiting is still reminded.
+            if CouponService.is_invite_coupon(coupon) and (
+                await CouponService.invite_state(db, user.user_id, coupon.branch_id) != INVITE_OK
+            ):
                 continue
             if not await _claim(db, coupon.coupon_id, user.user_id):
                 continue
