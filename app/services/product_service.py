@@ -1513,14 +1513,16 @@ class ProductService:
     async def get_quick_sale_products(
         db: AsyncSession,
         branch_id: UUID,
-        limit: int = 20,
+        limit: Optional[int] = 20,
     ) -> List[Dict[str, Any]]:
         """
         Fetch Quick-Sale products for the given branch.
 
         Joins ``products`` with ``branch_inventory``, applying COALESCE
         fallback for price/discount, and filtering by effective on-sale
-        status.  Results are sorted by effective discount DESC.
+        status.  Results are sorted by effective discount DESC, then by
+        product id so equal discounts keep one order between page loads.
+        ``limit=None`` returns every offer (the paged Quick Sale feed).
         """
         # Effective discount: COALESCE(branch, global)
         eff_discount = func.coalesce(
@@ -1558,9 +1560,10 @@ class ProductService:
                 # until it is restocked (same rule as every branch listing).
                 BranchInventory.stock_quantity > 0,
             )
-            .order_by(eff_discount.desc())
-            .limit(limit)
+            .order_by(eff_discount.desc(), Product.product_id)
         )
+        if limit is not None:
+            query = query.limit(limit)
 
         result = await db.execute(query)
         rows = result.unique().all()
