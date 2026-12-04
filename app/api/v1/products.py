@@ -8,6 +8,7 @@ Enforces **Strict Branch-Specific Visibility**:
     that branch, ``is_active = True``, and ``stock_quantity > 0``.
   - Prices, discounts and stock use COALESCE fallback (branch → global).
 """
+import math
 from decimal import Decimal
 from typing import List, Literal, Optional
 from unicodedata import normalize
@@ -477,16 +478,100 @@ async def get_featured_products(
         )
 
 
+def _half_up(value: float) -> int:
+    """Round like the app's Dart ``round()`` (half away from zero)."""
+    return int(math.floor(value + 0.5))
+
+
+async def _quick_sale_page(
+    db: AsyncSession,
+    items: list,
+    lang: str,
+    *,
+    offset: int,
+    limit: int,
+    sort: str,
+    category_id: Optional[str],
+) -> dict:
+    """One page of the Quick Sale feed plus the numbers for the whole feed.
+
+    Every offer is priced (catalog batch prices included, as the cards show
+    them) so the headline numbers, the category counts and the sort cover all
+    offers, not just the page sent. Only the page is formatted for the app.
+    """
+    from app.services import inventory_batches
+
+    prices = await inventory_batches.catalog_prices(
+        db,
+        [i["effective"]["inventory_id"] for i in items if i["effective"].get("inventory_id")],
+    )
+    rows = []
+    for index, item in enumerate(items):
+        eff = inventory_batches.apply_catalog_price(item["effective"], prices)
+        price = float(eff.get("effective_price") or 0)
+        sale = eff.get("effective_discount_price")
+        on_sale = sale is not None and price > 0 and float(sale) < price
+        pays = float(sale) if on_sale else price
+        rows.append({
+            "index": index,
+            "item": item,
+            "pays": pays,
+            "percent": _half_up((price - pays) / price * 100) if on_sale else 0,
+            "save": round(price - pays, 2) if on_sale else 0.0,
+        })
+
+    categories: dict = {}
+    for row in rows:
+        product = row["item"]["product"]
+        if product.category_id is None or product.category is None:
+            continue
+        key = str(product.category_id)
+        if key not in categories:
+            categories[key] = {
+                "id": key,
+                "name": localized(product.category, "name", lang),
+                "count": 0,
+            }
+        categories[key]["count"] += 1
+
+    chosen = [
+        r for r in rows
+        if not category_id or str(r["item"]["product"].category_id) == category_id
+    ]
+    if sort == "discount":
+        chosen.sort(key=lambda r: (-r["percent"], r["pays"], r["index"]))
+    elif sort == "price":
+        chosen.sort(key=lambda r: (r["pays"], r["index"]))
+
+    page = chosen[offset:offset + limit]
+    has_more = offset + len(page) < len(chosen)
+    return {
+        "products": await _format_listing(db, [r["item"] for r in page], lang),
+        "hasMore": has_more,
+        "nextOffset": offset + len(page) if has_more else None,
+        "summary": {
+            "count": len(rows),
+            "matching": len(chosen),
+            "maxPercent": max((r["percent"] for r in rows), default=0),
+            "maxSave": max((r["save"] for r in rows), default=0.0),
+            "categories": list(categories.values()),
+        },
+    }
+
+
 @router.get("/home-feed", response_model=dict)
 async def get_home_feed(
     request: Request,
     limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=100_000),
+    sort: str = Query("discover", pattern="^(discover|discount|price)$"),
+    category_id: Optional[str] = Query(None, max_length=64),
     db: AsyncSession = Depends(get_db),
     redis: Redis = Depends(get_redis),
     current_user=Depends(get_current_user_optional),
 ):
     """
-    Home-page Quick Sale feed.
+    Home-page Quick Sale feed, a page at a time.
 
     Works for guests as well as authenticated users — guests are resolved
     via the ``X-Device-Id`` header (same convention as branch resolution).
@@ -495,23 +580,39 @@ async def get_home_feed(
     Prices, discounts and stock are resolved via COALESCE fallback
     (branch override -> global default).
 
+    Paging (2026-12-04, so the feed keeps working past 100 offers):
+    ``offset``/``limit`` pick the page, ``sort`` is discover (the feed's own
+    order) | discount | price, ``category_id`` narrows to one category.
+    ``hasMore``/``nextOffset`` say whether to ask again, and ``summary``
+    carries the numbers for every offer (count, matching, maxPercent,
+    maxSave, categories with counts). Without the new parameters the
+    products are the same as before, so older apps are unaffected.
+
     Returns ``400 NO_BRANCH_CONTEXT`` if no branch is selected, or
     ``400 DEVICE_ID_REQUIRED`` if called as a guest without X-Device-Id.
     """
     context = await _get_branch_context_for_request(redis, request, current_user)
     lang = _request_lang(request)
     branch_id = UUID(context["branch_id"])
-    items = await ProductService.get_quick_sale_products(db, branch_id, limit)
+    items = await ProductService.get_quick_sale_products(db, branch_id, limit=None)
+    page = await _quick_sale_page(
+        db, items, lang,
+        offset=offset, limit=limit, sort=sort, category_id=category_id,
+    )
 
     return {
         "success": True,
         "data": {
-            "products": await _format_listing(db, items, lang),
+            "products": page["products"],
             "branch": {
                 "branchId": context["branch_id"],
                 "branchName": context["branch_name"],
             },
-            "total": len(items),
+            "total": len(page["products"]),
+            "offset": offset,
+            "hasMore": page["hasMore"],
+            "nextOffset": page["nextOffset"],
+            "summary": page["summary"],
         },
     }
 
