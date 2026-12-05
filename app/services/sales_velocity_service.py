@@ -64,11 +64,9 @@ def classify(units: int, window_days: int = VELOCITY_WINDOW_DAYS) -> str:
 
 
 def units_sold_query(
-    branch_id: Optional[UUID], window_days: int = VELOCITY_WINDOW_DAYS
+    branch_id: Optional[UUID], window_days: Optional[int] = VELOCITY_WINDOW_DAYS
 ):
     """Group delivered, paid-line quantities by product within the catalog scope."""
-    since = datetime.now(timezone.utc) - timedelta(days=window_days)
-
     query = (
         select(
             OrderItem.product_id.label("product_id"),
@@ -78,11 +76,12 @@ def units_sold_query(
         .where(
             OrderItem.is_gift.is_(False),
             Order.status == OrderStatus.DELIVERED.value,
-            Order.created_at >= since,
         )
         .group_by(OrderItem.product_id)
     )
 
+    if window_days is not None:
+        query = query.where(Order.created_at >= datetime.now(timezone.utc) - timedelta(days=window_days))
     if branch_id is not None:
         query = query.where(Order.branch_id == branch_id)
     return query
@@ -92,7 +91,7 @@ async def units_sold(
     db: AsyncSession,
     branch_id: Optional[UUID],
     product_ids: Optional[Iterable[UUID]] = None,
-    window_days: int = VELOCITY_WINDOW_DAYS,
+    window_days: Optional[int] = VELOCITY_WINDOW_DAYS,
 ) -> dict[UUID, int]:
     stmt = units_sold_query(branch_id, window_days)
     ids = list(product_ids) if product_ids is not None else None

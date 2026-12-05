@@ -122,18 +122,37 @@ async def test_catalog_filters_before_pagination(api, db, make_admin, make_produ
 
 
 async def test_super_admin_branch_catalog_reports_shelf_stock_and_branch_prices(
-    api, db, world, make_admin, make_product
+    api, db, world, make_admin, make_product, monkeypatch
 ):
+    from datetime import date
+
     from sqlalchemy import update
 
-    from app.models.product import BranchInventory
+    from app.models.product import BranchInventory, InventoryBatch
+    from app.services import sales_velocity_service
 
     pid = await make_product(price="480", branch_price="460", stock=25, discount=10)
-    await db.execute(update(BranchInventory).where(
+    inventory_id = await db.scalar(update(BranchInventory).where(
         BranchInventory.product_id == pid, BranchInventory.branch_id == world.branch_id
-    ).values(reserved_quantity=5))
+    ).values(reserved_quantity=5).returning(BranchInventory.inventory_id))
+    batch = InventoryBatch(
+        inventory_id=inventory_id, lot_code="Lot A", expires_on=date(2099, 6, 30),
+        quantity_received=30, remaining=25, listed_price=500, selling_price=420,
+    )
+    db.add(batch)
+    await db.flush()
+    batch_id = str(batch.batch_id)
     await db.commit()
 
+    units_sold = sales_velocity_service.units_sold
+
+    async def sold(db, branch_id, ids, window_days=sales_velocity_service.VELOCITY_WINDOW_DAYS):
+        if window_days is None:
+            assert branch_id == world.branch_id and pid in ids
+            return {pid: 17}
+        return await units_sold(db, branch_id, ids, window_days)
+
+    monkeypatch.setattr(sales_velocity_service, "units_sold", sold)
     admin = await make_admin("super_admin", api=api)
     row = _row(await _list(api, admin, branch_id=str(world.branch_id)), pid)
     assert row is not None
@@ -141,11 +160,20 @@ async def test_super_admin_branch_catalog_reports_shelf_stock_and_branch_prices(
     assert row["price"] == 460
     assert row["discount_price"] == 414
     assert row["units_sold_30d"] == 0
+    assert row["inventory_report"] == {
+        "base_price": 460, "mrp": 500, "sale_price": 420, "discount_amount": 80,
+        "sold_quantity": 17,
+        "batches": [{
+            "batch_id": batch_id, "label": "Lot A", "expires_on": "2099-06-30",
+            "remaining": 25, "quantity_received": 30,
+        }],
+    }
     assert await _list(api, admin, branch_id=str(uuid.uuid4())) == []
 
     manager = await make_admin("branch_manager", api=api)
     row = _row(await _list(api, manager, branch_id=str(uuid.uuid4())), pid)
     assert row is not None and row["branch_price"] == 460
+    assert "inventory_report" not in row
 
 
 async def test_catalog_source_filter_keeps_unclassified_separate(api, db, world, make_admin, make_product):
