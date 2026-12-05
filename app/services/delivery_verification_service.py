@@ -47,9 +47,12 @@ def is_code_eligible(order: Order) -> bool:
     """
     # Our own riders only (owner, 2026-12-03): a partner courier (Koombiyo)
     # never asks for our code, so a partner-area order gets none.
+    # Payment plans (2026-12-05): only plan A pays the goods in full, so only
+    # it carries a code; B and C collect cash, which is the proof.
     return (
         order.payment_method != PaymentMethodEnum.COD.value
         and (getattr(order, "delivery_mode", None) or "own") != "partner"
+        and getattr(order, "payment_plan", None) in (None, "goods_online_fee_at_door")
     )
 
 

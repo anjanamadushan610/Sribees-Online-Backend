@@ -141,19 +141,28 @@ async def finance_totals(
     def key(branch_id) -> str:
         return str(branch_id) if branch_id else "none"
 
+    from app.services import delivery_plans
+
     delivered = await db.execute(
-        select(Order.branch_id, Order.payment_method, Order.total_amount, Order.wallet_deduction, Order.referral_delivery_discount)
-        .where(Order.delivered_at >= start, Order.delivered_at < end)
+        select(Order).where(Order.delivered_at >= start, Order.delivered_at < end)
     )
-    for branch_id, method, total, wallet, subsidy in delivered:
-        r = rows[key(branch_id)]
+    for order in delivered.scalars():
+        r = rows[key(order.branch_id)]
         r["delivered_count"] += 1
-        # total_amount is what was left to pay after the wallet; the order's value
-        # is that plus the wallet part, and on a COD order the rider collects the total.
-        r["delivered_total"] += (total or 0) + (wallet or 0)
+        wallet, subsidy = order.wallet_deduction, order.referral_delivery_discount
         if subsidy:
             r["referral_delivery_subsidy"] = r.get("referral_delivery_subsidy", Decimal("0")) + subsidy
-        if (method or "").upper() == "COD":
+        if order.payment_plan:
+            # A payment plan: paid online now (A/B) + wallet + the cash at the door.
+            cash = delivery_plans.cash_at_door(order)
+            r["delivered_total"] += delivery_plans.paid_online(order) + (wallet or 0) + cash
+            r["cod"] += cash
+            continue
+        # total_amount is what was left to pay after the wallet; the order's value
+        # is that plus the wallet part, and on a COD order the rider collects the total.
+        total = order.total_amount
+        r["delivered_total"] += (total or 0) + (wallet or 0)
+        if (order.payment_method or "").upper() == "COD":
             r["cod"] += total or 0
 
     paid = await db.execute(

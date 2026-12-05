@@ -652,12 +652,21 @@ class OrderService:
             data.payment_plan, data.payment_method, required=settings.delivery_plans_required
         )
         plan_offer = plan_option = None
+        if payment_plan is not None and fixed_delivery_fee > 0:
+            # Lines with our own per-kg delivery charge are priced the old way
+            # (their charge replaces the courier's for their weight); a range
+            # over the whole parcel would charge their weight twice.
+            if settings.delivery_plans_required:
+                raise delivery_plans.PlanRefused("plan_not_available")
+            payment_plan = None
         if payment_plan is not None:
+            # The cart's own quote (as /orders/quote showed it), not the one
+            # with the gifts' weight: the customer pays what they were shown.
             plan_offer = delivery_plans.build(
-                booking_quote.range,
+                full_quote.range,
                 goods=breakdown.subtotal - breakdown.discount + breakdown.tax,
                 fixed_fee=fixed_delivery_fee,
-                own_fee=booking_quote.fee,
+                own_fee=full_quote.fee,
                 waived=bool(delivery_benefit or free_delivery),
             )
             if plan_offer is None:
@@ -681,11 +690,23 @@ class OrderService:
             )
             if data.payment_method.upper() == PaymentMethodEnum.WALLET.value and charge_now > 0:
                 raise ValueError("Your wallet does not cover the amount paid now. Choose a card.")
+            if (delivery_benefit or free_delivery) and not plan_offer.waived:
+                # Outside our riders' area no offer waives the courier's fee:
+                # nothing is reserved or spent from the campaign.
+                delivery_benefit = free_delivery = None
+                waived_delivery_fee = Decimal("0.00")
+            # A plan order's total is what it takes ONLINE now (A, B) -- the
+            # figure refunds, retries and the gateway read. The goods' cash is
+            # in goods_cod_amount; C keeps everything due at the door.
             breakdown = replace(
                 breakdown,
                 delivery_fee=plan_option.shipping_amount,
                 wallet_deduction=wallet_deduction,
-                total=plan_option.gross - wallet_deduction,
+                total=(
+                    plan_option.gross - wallet_deduction
+                    if payment_plan == delivery_plans.PLAN_FULL_COD
+                    else charge_now
+                ),
             )
         else:
             charge_now = breakdown.total

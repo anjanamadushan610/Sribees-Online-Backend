@@ -84,6 +84,12 @@ class WalletReason:
     ADMIN_ADJUSTMENTS = frozenset({PROMO_CREDIT, GOODWILL_CREDIT, CORRECTION_CREDIT, CORRECTION_DEBIT})
 
 
+def _cash_at_door(order):
+    from app.services import delivery_plans
+
+    return delivery_plans.cash_at_door(order)
+
+
 def enabled() -> bool:
     return bool(settings.finance_outbox_enabled)
 
@@ -242,6 +248,9 @@ def _order_event(session: Session, order: Order, old_status: Optional[str]) -> F
         "to_status": order.status or "pending",
         "payment_method": order.payment_method,
         "payment_status": order.payment_status,
+        # Delivery payment plans (2026-12-05): total is what was paid online
+        # for A/B; cash_at_door is what the courier collects for us.
+        "payment_plan": getattr(order, "payment_plan", None),
         "amounts": {
             "subtotal": _money(order.subtotal),
             "discount": _money(order.discount_amount),
@@ -255,6 +264,9 @@ def _order_event(session: Session, order: Order, old_status: Optional[str]) -> F
             "refund": _money(order.refund_amount),
             # SribeesExpress's fee for the return leg, when a rider brought it back
             "return_fee": _money(order.return_fee),
+            "cash_at_door": _money(_cash_at_door(order)),
+            "delivery_fee_actual": _money(getattr(order, "delivery_fee_actual", None)),
+            "delivery_refund": _money(getattr(order, "delivery_refund_credited", None)),
         },
         "return_waybill": order.return_waybill_number,
         "courier_shipment_id": order.courier_shipment_id,

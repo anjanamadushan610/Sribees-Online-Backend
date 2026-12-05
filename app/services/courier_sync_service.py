@@ -268,7 +268,9 @@ async def apply_delivery_block(db: AsyncSession, order: Order, block) -> bool:
     collect, and ``customer_refund`` -- a plan-B overpayment beyond the goods,
     credited to the wallet as its own ledger line. Blocks repeat and a
     re-handover can change the fee, so only the change from what was already
-    credited moves money. Never names a courier. The caller commits."""
+    credited moves money. Never names a courier. The wallet credit and
+    ``delivery_refund_credited`` are written together; the customer notices at
+    the end commit the session (NotificationService does)."""
     if not isinstance(block, dict) or not getattr(order, "payment_plan", None):
         return False
     from app.services import delivery_plans

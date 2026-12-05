@@ -358,7 +358,7 @@ def plan_range(quote: DeliveryQuote) -> Optional[dict]:
     offer = delivery_plans.build(
         quote.range, goods=Decimal("0"), fixed_fee=quote.fixed_fee,
         own_fee=quote.courier_fee, waived=quote.waived,
-    ) if quote.available else None
+    ) if quote.available and not quote.fixed_fee else None  # fixed per-kg lines: the old way
     if offer is None:
         return None
     return {

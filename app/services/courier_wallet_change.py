@@ -89,10 +89,17 @@ async def credit_request(db, target, payload):
     )
     if other:
         raise ValueError("Order already has a wallet change credit")
-    if (
-        str(order.payment_method).upper() != PaymentMethodEnum.COD.value
-        or request.order_amount > order.total_amount
-    ):
+    # The cash due at the door: an old COD order's total, or a payment plan's
+    # final cash (plan B goods, plan C everything, plan A our riders' fee).
+    from app.services import delivery_plans
+
+    due = delivery_plans.cash_at_door(order)
+    is_cash = (
+        str(order.payment_method).upper() == PaymentMethodEnum.COD.value
+        if not getattr(order, "payment_plan", None)
+        else due > 0
+    )
+    if not is_cash or request.order_amount > due:
         raise ValueError("Wallet change requires a cash-on-delivery order")
     transaction = await WalletService.apply_transaction(
         db,

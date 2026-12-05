@@ -252,8 +252,9 @@ def wallet_cap(option: PlanOption) -> Decimal:
 def cancellation_fee(order) -> Decimal:
     """Owner MCQ 2026-12-05 (A): a cancel after booking keeps the lowest price of
     the range shown (``delivery_fee_min``); for plan B the rest of the fee paid
-    online goes back with the refund."""
-    return _money(order.delivery_fee_min or 0)
+    online goes back with the refund -- less what SribeesExpress's
+    ``customer_refund`` already gave back to the wallet (never twice)."""
+    return _money(order.delivery_fee_min or 0) + _money(getattr(order, "delivery_refund_credited", None) or 0)
 
 
 def final_cod_customer_refund_delta(order, refund: Decimal) -> Decimal:
@@ -297,3 +298,28 @@ def customer_carrier_name(order) -> Optional[str]:
     from app.services.delivery_area_service import CUSTOMER_CARRIER_NAME
 
     return CUSTOMER_CARRIER_NAME if getattr(order, "partner_tracking_no", None) else None
+
+
+def cash_at_door(order) -> Decimal:
+    """The cash the rider or courier collects for this order: the order total
+    for an old COD order; for a plan, SribeesExpress's final figure once known,
+    else the goods' cash (B, C). Plan A's fee goes to the courier, not to us,
+    unless our riders carry it (then SribeesExpress reports it as final)."""
+    plan = getattr(order, "payment_plan", None)
+    if not plan:
+        is_cod = (getattr(order, "payment_method", "") or "").upper() == "COD"
+        return _money(order.total_amount or 0) if is_cod else ZERO
+    if getattr(order, "cod_amount_final", None) is not None:
+        return _money(order.cod_amount_final)
+    if plan in (PLAN_FEE_ONLINE, PLAN_FULL_COD):
+        return _money(getattr(order, "goods_cod_amount", None) or 0)
+    return ZERO
+
+
+def paid_online(order) -> Decimal:
+    """What a plan order took online (after the wallet): its total for A and B
+    (the total of a plan order is what is paid now), nothing for C."""
+    plan = getattr(order, "payment_plan", None)
+    if plan == PLAN_FULL_COD:
+        return ZERO
+    return _money(order.total_amount or 0)
