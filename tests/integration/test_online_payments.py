@@ -78,7 +78,8 @@ async def test_an_online_order_is_placed_only_when_the_money_arrives(
 
     assert order["status"] == "awaiting_payment"
     assert order["status_label"] == "Payment processing"
-    assert order["payment"]["state"] == "processing" and order["payment"]["can_pay"] is True
+    assert order["payment"]["state"] == "processing"
+    assert order["payment"]["can_pay"] is False, "no 'Pay now' while the bank may still confirm"
     action = order["payment_action"]
     assert action["type"] == "redirect" and action["url"].startswith("https://pay.marx.test/")
     assert action["return_url"] == RETURN_URL, "the app learns where the gateway returns from us"
@@ -263,6 +264,8 @@ async def test_money_that_arrives_late_or_twice_goes_back_to_the_wallet(
     from app.services.marx_ipg_service import MarxIPGService
 
     paid_in_the_background: set[str] = set()
+    monkeypatch.setattr(settings, "payment_retry_wait_minutes", 0)
+    monkeypatch.setattr(settings, "payment_pending_block_minutes", 0)
 
     async def summary(*, tr_id: str) -> dict:
         if tr_id in paid_in_the_background:
@@ -275,8 +278,9 @@ async def test_money_that_arrives_late_or_twice_goes_back_to_the_wallet(
     customer = await make_customer()
     order = (await _place(api, app_redis, world, customer, await make_product(price="400.00"))).json()["data"]
     first_tr = order["payment_action"]["url"].rsplit("/", 1)[1]
-    retry = (await api.post(f"/api/v1/payments/orders/{order['order_id']}/pay",
-                            headers=customer.headers)).json()["data"]["payment_action"]
+    r = await api.post(f"/api/v1/payments/orders/{order['order_id']}/pay", headers=customer.headers)
+    assert r.status_code == 200, r.text
+    retry = r.json()["data"]["payment_action"]
     second_tr = retry["url"].rsplit("/", 1)[1]
     r = await api.post(f"/api/v1/payments/orders/{order['order_id']}/complete",
                        json={"return_url": _came_back(retry, second_tr, f"{order['order_number']}-2")},
@@ -331,3 +335,83 @@ async def test_methods_come_from_the_server_in_english(
     assert "MARX" not in r.text, "a switched-off gateway is not offered"
     r = await _place(api, app_redis, world, customer, await make_product())
     assert r.status_code == 400, "nor accepted if a client sends it anyway"
+
+
+async def test_no_second_payment_while_the_first_is_being_confirmed(
+        api, db, app_redis, world, make_customer, make_product, fake_courier, marx, monkeypatch):
+    """Owner 2026-12-05: a bank transfer took two minutes to confirm, the screen offered
+    'Pay now', and the customer paid twice. Now no 'Pay now' and no new try for a short
+    wait; after it, a try the bank did pay is found before another is started."""
+    from app.config.settings import settings
+    from app.models.order import Order
+    from app.services.marx_ipg_service import MarxIPGService
+
+    bank_paid: set[str] = set()
+
+    async def summary(*, tr_id: str) -> dict:
+        if tr_id in bank_paid:
+            return {"summary_result": "SUCCESS", "order_status": "CAPTURED", "gateway_code": "00", "raw": {}}
+        return {"summary_result": "PENDING", "raw": {}}
+
+    monkeypatch.setattr(MarxIPGService, "get_order_summary", staticmethod(summary))
+    customer = await make_customer()
+    order = (await _place(api, app_redis, world, customer, await make_product(price="111.00"),
+                          lang="si")).json()["data"]
+    first_tr = order["payment_action"]["url"].rsplit("/", 1)[1]
+    assert order["payment"]["can_pay"] is False
+    assert "නැවත ගෙවිය හැක" in order["payment"]["message"], "says when they may pay again"
+
+    r = await api.post(f"/api/v1/payments/orders/{order['order_id']}/pay", headers=customer.headers)
+    assert r.status_code == 409, r.text
+    assert len(marx.orders) == 1, "no second payment page was opened"
+
+    # The wait is over, but the bank did take the first payment: found, not paid twice.
+    row = (await db.execute(select(Order).where(Order.order_id == uuid.UUID(order["order_id"])))).scalar_one()
+    row.created_at = datetime.now(timezone.utc) - timedelta(minutes=settings.payment_retry_wait_minutes + 1)
+    await db.commit()
+    r = await api.get(f"/api/v1/orders/{order['order_id']}", headers=customer.headers)
+    assert r.json()["data"]["payment"]["can_pay"] is True, "after the wait they may pay again"
+    # ...but not while the bank still says the first one is pending.
+    r = await api.post(f"/api/v1/payments/orders/{order['order_id']}/pay", headers=customer.headers)
+    assert r.status_code == 409 and len(marx.orders) == 1, r.text
+    # A bank that cannot be asked stops a new try too.
+    from app.services.marx_ipg_service import MarxIPGError
+
+    async def down(*, tr_id: str) -> dict:
+        raise MarxIPGError("timeout")
+
+    monkeypatch.setattr(MarxIPGService, "get_order_summary", staticmethod(down))
+    r = await api.post(f"/api/v1/payments/orders/{order['order_id']}/pay", headers=customer.headers)
+    assert r.status_code == 502 and len(marx.orders) == 1, r.text
+    monkeypatch.setattr(MarxIPGService, "get_order_summary", staticmethod(summary))
+    bank_paid.add(first_tr)
+    r = await api.post(f"/api/v1/payments/orders/{order['order_id']}/pay", headers=customer.headers)
+    assert r.status_code == 409, r.text
+    assert len(marx.orders) == 1
+    r = await api.get(f"/api/v1/orders/{order['order_id']}", headers=customer.headers)
+    assert r.json()["data"]["status"] == "confirmed" and r.json()["data"]["payment_status"] == "paid"
+
+
+async def test_a_try_abandoned_on_the_bank_page_does_not_block_for_ever(
+        api, db, app_redis, world, make_customer, make_product, fake_courier, marx, monkeypatch):
+    from app.config.settings import settings
+    from app.models.order import Order
+    from app.models.payment import PaymentAttempt
+    from app.services.marx_ipg_service import MarxIPGService
+
+    async def summary(*, tr_id: str) -> dict:
+        return {"summary_result": "PENDING", "raw": {}}
+
+    monkeypatch.setattr(MarxIPGService, "get_order_summary", staticmethod(summary))
+    customer = await make_customer()
+    order = (await _place(api, app_redis, world, customer, await make_product(price="90.00"))).json()["data"]
+    old = datetime.now(timezone.utc) - timedelta(minutes=settings.payment_pending_block_minutes + 1)
+    row = (await db.execute(select(Order).where(Order.order_id == uuid.UUID(order["order_id"])))).scalar_one()
+    row.created_at = old
+    for attempt in (await db.execute(select(PaymentAttempt).where(
+            PaymentAttempt.order_id == row.order_id))).scalars():
+        attempt.created_at = old
+    await db.commit()
+    r = await api.post(f"/api/v1/payments/orders/{order['order_id']}/pay", headers=customer.headers)
+    assert r.status_code == 200, r.text
+    assert len(marx.orders) == 2, "a fresh try once the old one is long abandoned"

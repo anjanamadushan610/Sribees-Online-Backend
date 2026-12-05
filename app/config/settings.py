@@ -324,6 +324,23 @@ class Settings(BaseSettings):
             "before the order is cancelled -- nobody is cut off mid-3DS."
         ),
     )
+    payment_retry_wait_minutes: int = Field(
+        default=10,
+        ge=1,
+        description=(
+            "After a payment try starts, how long before the customer may start another. "
+            "A bank transfer takes a few minutes to be confirmed; offering 'Pay now' in "
+            "that time made a customer pay twice (owner, 2026-12-05)."
+        ),
+    )
+    payment_pending_block_minutes: int = Field(
+        default=20,
+        ge=1,
+        description=(
+            "A try the bank still reports as pending blocks a new try for this long after "
+            "it started; after it the try is taken as abandoned on the bank's page."
+        ),
+    )
     payment_max_attempts: int = Field(
         default=5,
         ge=1,

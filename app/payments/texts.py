@@ -101,6 +101,21 @@ TEXTS: dict[str, dict[str, str]] = {
         "si": "ගෙවීම් සේවාව සම්බන්ධ කරගත නොහැකි විය. මොහොතකින් නැවත උත්සාහ කරන්න.",
         "ta": "கட்டண சேவையை அணுக முடியவில்லை. சிறிது நேரத்தில் மீண்டும் முயற்சிக்கவும்.",
     },
+    "processing.retryAt": {
+        "en": "If this payment did not go through, you can pay again after {time}.",
+        "si": "මෙම ගෙවීම සාර්ථක නොවුණොත්, {time} න් පසු නැවත ගෙවිය හැක.",
+        "ta": "இந்தக் கட்டணம் செல்லவில்லை என்றால், {time} க்குப் பிறகு மீண்டும் செலுத்தலாம்.",
+    },
+    "error.stillConfirming": {
+        "en": "Your payment is still being confirmed by the bank. Please wait; you can pay again after {time} if it does not go through.",
+        "si": "ඔබේ ගෙවීම බැංකුව තවම තහවුරු කරමින් සිටී. කරුණාකර රැඳී සිටින්න; එය සාර්ථක නොවුණොත් {time} න් පසු නැවත ගෙවිය හැක.",
+        "ta": "உங்கள் கட்டணத்தை வங்கி இன்னும் உறுதிப்படுத்துகிறது. காத்திருக்கவும்; அது செல்லவில்லை என்றால் {time} க்குப் பிறகு மீண்டும் செலுத்தலாம்.",
+    },
+    "error.alreadyPaid": {
+        "en": "This order is already paid. Thank you!",
+        "si": "මෙම ඇණවුම දැනටමත් ගෙවා ඇත. ස්තූතියි!",
+        "ta": "இந்த ஆர்டருக்கு ஏற்கனவே செலுத்தப்பட்டது. நன்றி!",
+    },
     "error.returnMismatch": {
         "en": "That payment does not belong to this order.",
         "si": "එම ගෙවීම මෙම ඇණවුමට අයත් නොවේ.",
