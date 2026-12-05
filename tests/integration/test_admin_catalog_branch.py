@@ -160,12 +160,15 @@ async def test_super_admin_branch_catalog_reports_shelf_stock_and_branch_prices(
     assert row["price"] == 460
     assert row["discount_price"] == 414
     assert row["units_sold_30d"] == 0
+    # base price = Supply's purchase price; a batch made in Online alone has none (2026-12-05)
     assert row["inventory_report"] == {
-        "base_price": 460, "mrp": 500, "sale_price": 420, "discount_amount": 80,
+        "base_price": None, "mrp": 500, "sale_price": 420, "discount_amount": 80,
         "sold_quantity": 17,
         "batches": [{
-            "batch_id": batch_id, "label": "Lot A", "expires_on": "2099-06-30",
-            "remaining": 25, "quantity_received": 30,
+            "batch_id": batch_id, "supply_batch_id": None, "label": "Lot A",
+            "expires_on": "2099-06-30", "remaining": 25, "quantity_received": 30,
+            "received_date": row["inventory_report"]["batches"][0]["received_date"],
+            "unit": "each", "status": "available", "base_price": None, "source": "online",
         }],
     }
     assert await _list(api, admin, branch_id=str(uuid.uuid4())) == []

@@ -15,7 +15,6 @@ frontend RoleGuard as defense-in-depth.
 
 Prefix "/admin" is applied by app/api/v1/router.py — do not repeat it here.
 """
-from collections import defaultdict
 from decimal import Decimal
 from typing import Literal, Optional
 from uuid import UUID
@@ -48,7 +47,7 @@ from app.core.dependencies import (
 )
 from app.core.media import media_path, media_url
 from app.models.admin import Admin, AdminRole
-from app.models.product import BranchInventory, InventoryBatch
+from app.models.product import BranchInventory
 from app.models.search_miss import SearchMissStatus
 from app.schemas.category import CategoryCreate, CategoryReorderRequest, CategoryUpdate
 from app.schemas.product import (
@@ -65,6 +64,7 @@ from app.services import (
     product_imagery,
     sales_velocity_service,
     search_insights_service,
+    supply_batch_report,
     weight_options_service,
 )
 from app.services.category_service import CategoryService
@@ -605,25 +605,16 @@ async def list_products(
         catalog_inventory = {r.product_id: r for r in (await db.execute(inventory)).all()}
 
     report_sales = {}
-    report_batches: dict[UUID, list[dict]] = defaultdict(list)
+    report_batches: dict = {}
     opening_prices = {}
     if branch_report and branch_inventory:
         inventory_ids = [inv.inventory_id for inv in branch_inventory.values()]
         report_sales = await sales_velocity_service.units_sold(db, branch_id, product_ids, window_days=None)
         opening_prices = await inventory_batches.catalog_prices(db, inventory_ids)
-        batches = await db.scalars(
-            select(InventoryBatch)
-            .where(InventoryBatch.inventory_id.in_(inventory_ids))
-            .order_by(InventoryBatch.inventory_id, InventoryBatch.sequence)
-        )
-        for batch in batches:
-            report_batches[batch.inventory_id].append({
-                "batch_id": str(batch.batch_id),
-                "label": batch.lot_code or f"Batch {batch.sequence}",
-                "expires_on": batch.expires_on.isoformat() if batch.expires_on else None,
-                "remaining": batch.remaining,
-                "quantity_received": batch.quantity_received,
-            })
+        # Supply's batches (expiry, base price) and Online's own, each batch once (2026-12-05)
+        report_batches = await supply_batch_report.for_branch(
+            db, branch_id, branch_inventory,
+            {p.product_id: p.stock_mode or "unit" for p in products})
 
     formatted_products = []
     for product in products:
@@ -652,18 +643,22 @@ async def list_products(
             row["reserved_quantity"] = reserved
             row["available_quantity"] = max(0, quantity - reserved)
             row["stock_grams"] = inv.stock_grams if product.stock_mode == "loose" else None
-            base_price = Decimal(str(row["price"]))
-            sale_price = Decimal(str(row["discount_price"])) if row["discount_price"] is not None else base_price
-            mrp = product.compare_at_price if product.compare_at_price is not None else base_price
+            # MRP, sale price and discount keep their meaning: the shop's catalogue prices
+            catalog_price = Decimal(str(row["price"]))
+            sale_price = Decimal(str(row["discount_price"])) if row["discount_price"] is not None else catalog_price
+            mrp = product.compare_at_price if product.compare_at_price is not None else catalog_price
             if inv.inventory_id in opening_prices:
                 mrp, sale_price = opening_prices[inv.inventory_id]
+            batches, base_price = report_batches.get(inv.inventory_id, ([], None))
             row["inventory_report"] = {
-                "base_price": float(base_price),
+                # Supply's base price (what one unit cost us) of the batch sold next; None =
+                # not recorded / not certain (owner, 2026-12-05)
+                "base_price": float(base_price) if base_price is not None else None,
                 "mrp": float(mrp),
                 "sale_price": float(sale_price),
                 "discount_amount": float(max(Decimal("0"), mrp - sale_price)),
                 "sold_quantity": report_sales.get(product.product_id, 0),
-                "batches": report_batches[inv.inventory_id],
+                "batches": batches,
             }
         threshold = inv.low_stock_threshold if branch_report and inv is not None else product.low_stock_threshold or 10
         row["stock_state"] = sales_velocity_service.stock_state(quantity, threshold)
