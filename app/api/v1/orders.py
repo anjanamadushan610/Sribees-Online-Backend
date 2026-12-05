@@ -47,6 +47,7 @@ from app.services import (
     branch_service,
     courier_sync_service,
     delivery_area_service,
+    delivery_plans,
     delivery_quote_service,
 )
 from app.services.app_settings_service import AppSettingsService
@@ -375,9 +376,13 @@ def format_order(
         # Courier tracking
         "courier_tracking_status": order.courier_tracking_status,
         "courier_waybill_number": order.courier_waybill_number,
-        "partner_courier": order.partner_courier,
+        # Never a courier's name to a customer (owner 2026-12-05): released
+        # apps put this in "track with {courier}", so they read our own name.
+        "partner_courier": delivery_plans.customer_carrier_name(order),
         "partner_tracking_no": order.partner_tracking_no,
         "partner_tracking_url": order.partner_tracking_url,
+        # The payment plan and its amounts; null for an order placed the old way.
+        "delivery_plan": delivery_plans.order_view(order),
         "delivery_slot_date": order.delivery_slot_date.isoformat() if order.delivery_slot_date else None,
         "delivery_slot_time": order.delivery_slot_time,
         "coupon_code": order.coupon_code,
@@ -622,6 +627,11 @@ async def create_order(
             },
             "message": message
         }
+    except delivery_plans.PlanRefused as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=delivery_plans.text(e.code, resolve_language(request.headers.get("accept-language"))),
+        )
     except delivery_area_service.PartnerAreaRefusal as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -648,6 +658,24 @@ async def create_order(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to create order"
         )
+
+
+def _plan_cards(delivery, breakdown, wallet_balance, data) -> Optional[dict]:
+    offer = delivery_plans.build(
+        delivery.range,
+        goods=breakdown.subtotal - breakdown.discount + breakdown.tax,
+        fixed_fee=delivery.fixed_fee,
+        own_fee=delivery.courier_fee,
+        waived=delivery.waived,
+    ) if delivery.available else None
+    if offer is None:
+        return None
+    wallet = Decimal("0")
+    if data.use_wallet and wallet_balance > 0:
+        wallet = wallet_balance if data.wallet_amount is None else min(
+            wallet_balance, max(Decimal(str(data.wallet_amount)), Decimal("0"))
+        )
+    return offer.as_dict(wallet)
 
 
 @router.post("/quote", response_model=OrderQuoteResponse)
@@ -818,6 +846,9 @@ async def quote_order(
                 "item_count": item_count,
                 "gifts": gifts,
                 "priced_lines": inventory_batches.quote_lines(items),
+                # Delivery payment plans (2026-12-05): the range and, per plan,
+                # what is paid now and at the door; null = the old single fee.
+                "payment_plans": _plan_cards(delivery, breakdown, wallet_balance, data),
                 "delivery": delivery_quote_service.delivery_payload(
                     delivery,
                     destination,
@@ -1010,7 +1041,7 @@ async def get_order_tracking(
             "courier_tracking_status": order.courier_tracking_status,
             "courier_waybill_number": order.courier_waybill_number,
             "courier_tracking_url": order.courier_tracking_url,
-            "partner_courier": order.partner_courier,
+            "partner_courier": delivery_plans.customer_carrier_name(order),  # never a courier's name
             "partner_tracking_no": order.partner_tracking_no,
             "partner_tracking_url": order.partner_tracking_url,
             "cod_collected": order.courier_cod_collected,

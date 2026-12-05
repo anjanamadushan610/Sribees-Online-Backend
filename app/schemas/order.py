@@ -153,6 +153,11 @@ class CreateOrderRequest(BaseModel):
     delivery_slot_date: Optional[datetime] = None
     delivery_slot_time: Optional[str] = None
     # COD, WALLET, or one of the Marx IPG gateway methods (MARX_OTHER/MARX_AMEX/MARX_BANK).
+    # Delivery payment plan (owner 2026-12-05): goods_online_fee_at_door |
+    # fee_online_goods_cod | full_cod. Omitted by apps released before it.
+    payment_plan: Optional[str] = Field(
+        None, pattern="^(goods_online_fee_at_door|fee_online_goods_cod|full_cod)$"
+    )
     payment_method: str = "COD"
     coupon_code: Optional[str] = None
     expected_referral_free_delivery: bool = False

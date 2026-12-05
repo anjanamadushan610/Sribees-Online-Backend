@@ -106,6 +106,15 @@ class Settings(BaseSettings):
     # No delivery fee here: the delivery charge is SribeesExpress's quote for
     # each parcel (app/services/pricing_service.py). A FLAT_DELIVERY_FEE left in
     # an environment file is ignored, not an error.
+    delivery_plans_required: bool = Field(
+        default=False,
+        description=(
+            "Delivery payment plans (owner 2026-12-05). False while released apps that do not "
+            "send payment_plan are still in use: such a checkout is placed the old way. True "
+            "after mobile_minimum_version moves to the release that sends a plan: a checkout "
+            "without one maps COD to full_cod and refuses an online method."
+        ),
+    )
     cart_delivery_quote_cache_seconds: int = Field(
         default=600,
         ge=0,

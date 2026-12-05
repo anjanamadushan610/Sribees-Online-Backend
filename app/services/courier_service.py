@@ -96,6 +96,13 @@ class CourierQuoteAlreadyUsedError(CourierError):
     """
 
 
+# SribeesExpress payment plans (contract: ShipmentCreateRequest.payment_plan).
+PLAN_GOODS_ONLINE = "goods_online_fee_at_door"   # A
+PLAN_FEE_ONLINE = "fee_online_goods_cod"         # B
+PLAN_FULL_COD = "full_cod"                       # C
+PAYMENT_PLANS = (PLAN_GOODS_ONLINE, PLAN_FEE_ONLINE, PLAN_FULL_COD)
+
+
 @dataclass
 class CourierQuote:
     """Result of ``POST /ecommerce/rates`` (contract section 6) or its confirm."""
@@ -107,6 +114,30 @@ class CourierQuote:
     reason: Optional[str] = None
     origin_postal_city_id: Optional[int] = None
     confirmed: bool = False
+    # Delivery services (SribeesExpress 2026-12-05): one range across every
+    # service that can carry the parcel -- fee_min, fee_max, eta_min_days,
+    # eta_max_days, plans[], own_fleet. Never a courier's name. None from a
+    # SribeesExpress that predates it, or when no service is set up.
+    delivery: Optional[dict] = None
+
+
+def _delivery_block(value: Any) -> Optional[dict]:
+    """The quote's ``delivery`` block, checked: a range with both ends and the
+    plans on offer, else None (the order is then placed the old way)."""
+    if not isinstance(value, dict):
+        return None
+    fee_min, fee_max = _decimal(value.get("fee_min")), _decimal(value.get("fee_max"))
+    plans = [p for p in (value.get("plans") or []) if p in PAYMENT_PLANS]
+    if fee_min is None or fee_max is None or fee_min < 0 or fee_max < fee_min or not plans:
+        return None
+    return {
+        "fee_min": fee_min,
+        "fee_max": fee_max,
+        "eta_min_days": value.get("eta_min_days"),
+        "eta_max_days": value.get("eta_max_days"),
+        "plans": plans,
+        "own_fleet": bool(value.get("own_fleet")),
+    }
 
 
 def _parse_datetime(value: Optional[str]) -> Optional[datetime]:
@@ -143,6 +174,7 @@ def _quote_from(data: dict) -> CourierQuote:
         expires_at=_parse_datetime(data.get("expires_at")),
         origin_postal_city_id=data.get("origin_postal_city_id"),
         confirmed=bool(data.get("confirmed")),
+        delivery=_delivery_block(data.get("delivery")),
     )
 
 
@@ -395,6 +427,10 @@ class CourierService:
         requested_delivery_date: Optional[str] = None,
         requested_delivery_window: Optional[str] = None,
         handling: Optional[List[str]] = None,
+        payment_plan: Optional[str] = None,
+        goods_cod_amount: Decimal = Decimal("0"),
+        fee_paid_online: Decimal = Decimal("0"),
+        fee_waived: bool = False,
     ) -> dict:
         """
         ``POST /ecommerce/shipments`` (section 7). Idempotent on
@@ -410,6 +446,12 @@ class CourierService:
         ``handover_code`` is passed straight through: the caller decides
         whether an order is eligible for one, and a code on a COD booking is a
         documented ``400``.
+
+        With a ``payment_plan`` (delivery services, 2026-12-05) the booking
+        carries ``goods_cod_amount`` / ``fee_paid_online`` instead of
+        ``payment_method`` / ``cod_amount``: SribeesExpress works out what is
+        collected at the door once staff pick the service and know its fee.
+        ``fee_waived`` (a free-delivery offer) keeps it on our own riders.
         """
         payload: Dict[str, Any] = {
             "merchant_order_ref": merchant_order_ref,
@@ -421,6 +463,15 @@ class CourierService:
             ),
             "cod_amount": float(cod_amount),
         }
+        if payment_plan:
+            del payload["payment_method"], payload["cod_amount"]
+            payload["payment_plan"] = payment_plan
+            if goods_cod_amount > 0:
+                payload["goods_cod_amount"] = str(goods_cod_amount)
+            if fee_paid_online > 0:
+                payload["fee_paid_online"] = str(fee_paid_online)
+            if fee_waived:
+                payload["fee_waived"] = True
         # Structured address (section 7) -- only the parts we actually have.
         # The postal city itself is not one of them: SribeesExpress inserts the
         # quote's postal city name after address_line2 on its side.

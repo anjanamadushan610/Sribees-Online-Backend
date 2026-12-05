@@ -69,12 +69,17 @@ class WalletReason:
     GOODWILL_CREDIT = "goodwill_credit"
     CORRECTION_CREDIT = "correction_credit"
     CORRECTION_DEBIT = "correction_debit"
+    # Plan B (delivery services, 2026-12-05): the delivery fee paid online
+    # beyond the goods' cash on delivery, given back. Finance needs a posting
+    # rule for it (Dr delivery fee income / Cr wallet liability).
+    DELIVERY_FEE_REFUND = "delivery_fee_refund"
 
     ALL = frozenset({
         RIDER_CASH_CHANGE, WALLET_PAYMENT, CANCEL_REFUND, CANCEL_DELIVERY_CHARGE, RETURN_REFUND, RETURN_FEE,
         PAYMENT_REFUND, CASHBACK_CREDIT, CASHBACK_REVERSAL, COMMISSION_CREDIT,
         COMMISSION_REVERSAL, PARTNER_WALLET_TRANSFER,
         PROMO_CREDIT, GOODWILL_CREDIT, CORRECTION_CREDIT, CORRECTION_DEBIT,
+        DELIVERY_FEE_REFUND,
     })
     ADMIN_ADJUSTMENTS = frozenset({PROMO_CREDIT, GOODWILL_CREDIT, CORRECTION_CREDIT, CORRECTION_DEBIT})
 

@@ -55,7 +55,7 @@ from app.services.pricing_service import (
 )
 from app.services.referral_promotion_service import ReferralPromotionService
 
-_CACHE_PREFIX = "courier:cart-quote:v1"
+_CACHE_PREFIX = "courier:cart-quote:v2"  # v2: carries the delivery range
 
 
 @dataclass
@@ -161,10 +161,14 @@ async def _read_cached(redis: Optional[Redis], key: str) -> Optional[DeliveryQuo
         return None
     try:
         data = json.loads(raw)
+        rng = data.get("range")
+        if isinstance(rng, dict):
+            rng = {**rng, "fee_min": Decimal(rng["fee_min"]), "fee_max": Decimal(rng["fee_max"])}
         return DeliveryQuote(
             status=DELIVERY_QUOTED,
             fee=Decimal(data["fee"]),
             expires_at=datetime.fromisoformat(data["expires_at"]) if data.get("expires_at") else None,
+            range=rng if isinstance(rng, dict) else None,
         )
     except (ValueError, KeyError, TypeError):
         return None
@@ -179,6 +183,10 @@ async def _write_cached(redis: Optional[Redis], key: str, quote: DeliveryQuote) 
     payload = {
         "fee": str(quote.fee),
         "expires_at": quote.expires_at.isoformat() if quote.expires_at else None,
+        "range": (
+            {**quote.range, "fee_min": str(quote.range["fee_min"]), "fee_max": str(quote.range["fee_max"])}
+            if quote.range else None
+        ),
     }
     try:
         await redis.set(key, json.dumps(payload), ex=ttl)
@@ -254,6 +262,9 @@ async def quote_for_cart(
         fee=fixed_fee + applied.fee,
         original_fee=fixed_fee + eligible.fee if applied.promotion else None,
         promotion=applied.promotion,
+        fixed_fee=fixed_fee,
+        waived=bool(applied.promotion),
+        courier_fee=quote.fee,
     ), destination
 
 
@@ -333,4 +344,28 @@ def delivery_payload(
         "promotion": quote.promotion,
         "address_id": str(destination.address.address_id) if destination.address is not None else None,
         "postal_city": destination.postal_city,
+        # Delivery services (2026-12-05): the one price range and the payment
+        # plans on offer; null = the old single fee. The amounts per plan come
+        # with POST /orders/quote. Never names a courier.
+        "range": plan_range(quote),
+    }
+
+
+def plan_range(quote: DeliveryQuote) -> Optional[dict]:
+    """The range block of a delivery quote, for the cart and checkout screens."""
+    from app.services import delivery_plans
+
+    offer = delivery_plans.build(
+        quote.range, goods=Decimal("0"), fixed_fee=quote.fixed_fee,
+        own_fee=quote.courier_fee, waived=quote.waived,
+    ) if quote.available else None
+    if offer is None:
+        return None
+    return {
+        "fee_min": float(offer.fee_min),
+        "fee_max": float(offer.fee_max),
+        "eta_min_days": offer.eta_min_days,
+        "eta_max_days": offer.eta_max_days,
+        "fee_waived": offer.waived,
+        "plans": [o.plan for o in offer.options],
     }

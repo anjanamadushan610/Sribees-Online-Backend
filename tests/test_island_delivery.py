@@ -40,7 +40,8 @@ def test_an_area_says_what_the_app_must_show():
         "mode": "own", "partnerName": None, "etaMinDays": None, "etaMaxDays": None, "codAvailable": True,
     }
     assert PARTNER.to_dict() == {
-        "mode": "partner", "partnerName": "Koombiyo", "etaMinDays": 2, "etaMaxDays": 4, "codAvailable": False,
+        # Never a courier's name to a customer (owner 2026-12-05).
+        "mode": "partner", "partnerName": "SRIBEES", "etaMinDays": 2, "etaMaxDays": 4, "codAvailable": False,
     }
 
 
