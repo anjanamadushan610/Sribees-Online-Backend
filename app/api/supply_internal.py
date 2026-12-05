@@ -31,11 +31,13 @@ import hmac
 import ipaddress
 import uuid
 from collections import defaultdict
+from datetime import date
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.database import get_db
@@ -45,7 +47,13 @@ from app.models.branch import Branch
 from app.models.category import Category
 from app.models.finance_outbox import FinanceOutbox
 from app.models.order import Order, OrderItem
-from app.models.product import BranchInventory, Product, ProductImage, ProductVariant
+from app.models.product import (
+    BranchInventory,
+    Product,
+    ProductImage,
+    ProductVariant,
+    SupplyBatchReport,
+)
 from app.models.user import Address, User
 from app.services import batch_expiry, supply_partner, supply_stock_in
 
@@ -196,6 +204,58 @@ async def supply_receipts(
     for line in body.lines:
         results.append(await supply_stock_in.apply(db, body.branch_id, body.receipt_no, line))
     return {"results": results}
+
+
+class SupplyBatchIn(BaseModel):
+    supply_batch_id: uuid.UUID
+    product_id: uuid.UUID
+    variant_id: uuid.UUID | None = None
+    receipt_line_id: uuid.UUID | None = None
+    batch_no: str = Field(min_length=1, max_length=40)
+    receipt_no: str | None = Field(default=None, max_length=40)
+    received_date: date | None = None
+    expires_on: date | None = None
+    quantity_received: Decimal = Field(ge=0, max_digits=14, decimal_places=3)
+    supply_remaining: Decimal = Field(ge=0, max_digits=14, decimal_places=3)
+    unit: str = Field(default="each", max_length=10)
+    base_price: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
+    status: str = Field(default="available", pattern="^(available|held|damaged)$")
+
+
+class SupplyBatchesIn(BaseModel):
+    branch_id: uuid.UUID
+    batches: list[SupplyBatchIn] = Field(max_length=1000)
+
+
+@router.put("/batch-report")
+async def supply_batch_report(
+    body: SupplyBatchesIn,
+    _: None = Depends(require_supply_service),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Supply's stock batches for the Super Admin branch report (owner, 2026-12-05): expiry,
+    what Supply records on hand, and Supply's base price. Report only: no stock or price here
+    changes. Keyed by Supply's batch id, so sending again overwrites. A batch whose product
+    (or pack size) Online does not know is not kept and is named in ``unmatched``."""
+    await _branch(db, body.branch_id)
+    ids = {b.product_id for b in body.batches}
+    known = set((await db.scalars(select(Product.product_id).where(Product.product_id.in_(ids)))).all()) if ids else set()
+    vids = {b.variant_id for b in body.batches if b.variant_id}
+    sizes = dict((await db.execute(select(ProductVariant.variant_id, ProductVariant.product_id)
+                                   .where(ProductVariant.variant_id.in_(vids)))).all()) if vids else {}
+    stored, unmatched = 0, []
+    for b in body.batches:
+        if b.product_id not in known or (b.variant_id and sizes.get(b.variant_id) != b.product_id):
+            unmatched.append(b.batch_no)
+            continue
+        values = b.model_dump(exclude={"supply_batch_id"}) | {"branch_id": body.branch_id,
+                                                               "synced_at": func.now()}
+        stmt = insert(SupplyBatchReport).values(supply_batch_id=b.supply_batch_id, **values)
+        await db.execute(stmt.on_conflict_do_update(
+            index_elements=[SupplyBatchReport.supply_batch_id], set_=values))
+        stored += 1
+    await db.commit()
+    return {"received": len(body.batches), "stored": stored, "unmatched": unmatched}
 
 
 class BatchPriceIn(BaseModel):

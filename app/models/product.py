@@ -392,6 +392,31 @@ class SupplyStockReceipt(Base):
     applied_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
+class SupplyBatchReport(Base):
+    """A Sribees Supply stock batch, copied for the Super Admin branch report (migration 138).
+    Report only: its quantities and prices move nothing."""
+
+    __tablename__ = "supply_batch_reports"
+
+    supply_batch_id = Column(UUID(as_uuid=True), primary_key=True)
+    branch_id = Column(UUID(as_uuid=True), nullable=False)
+    product_id = Column(UUID(as_uuid=True), nullable=False)
+    variant_id = Column(UUID(as_uuid=True))
+    receipt_line_id = Column(UUID(as_uuid=True))
+    batch_no = Column(String(40), nullable=False)
+    receipt_no = Column(String(40))
+    received_date = Column(Date)
+    expires_on = Column(Date)
+    quantity_received = Column(Numeric(14, 3), nullable=False)
+    supply_remaining = Column(Numeric(14, 3), nullable=False)
+    unit = Column(String(10), nullable=False, default="each")
+    base_price = Column(Numeric(12, 2))
+    status = Column(String(12), nullable=False, default="available")
+    synced_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (Index("ix_supply_batch_reports_branch_product", "branch_id", "product_id"),)
+
+
 class ProductImage(Base):
     """Product images model."""
 

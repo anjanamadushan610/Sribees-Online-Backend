@@ -102,6 +102,7 @@ PUBLIC_ROUTES: set[tuple[str, str]] = {
     ("POST", "/internal/supply/stock-info"),
     ("GET", "/internal/supply/stock-levels"),
     ("POST", "/internal/supply/receipts"),
+    ("PUT", "/internal/supply/batch-report"),
     # Fulfilment partner (Supply, owner 2026-11-27): same supply service-token locks; the
     # partner-* routes also 404 unless SUPPLY_PARTNER_ENABLED. See
     # tests/integration/test_supply_internal.py::test_order_delivery_for_the_partner_app and
