@@ -349,3 +349,45 @@ def test_no_courier_name_in_any_customer_json():
     root = pathlib.Path(__file__).resolve().parents[1] / "app" / "api" / "v1"
     for name in ("orders.py", "cart.py", "delivery.py"):
         assert "order.partner_courier" not in (root / name).read_text(encoding="utf-8"), name
+
+
+# --- review 2026-12-05: what a plan order's numbers mean downstream --------------------
+
+
+def test_a_plan_orders_cash_at_the_door():
+    b = SimpleNamespace(payment_plan=B, payment_method="MARX_OTHER", total_amount=Decimal("400"),
+                        goods_cod_amount=Decimal("5000"), cod_amount_final=None)
+    assert delivery_plans.cash_at_door(b) == D(5000), "goods until the courier's fee is known"
+    b.cod_amount_final = Decimal("4750")
+    assert delivery_plans.cash_at_door(b) == D(4750)
+    assert delivery_plans.paid_online(b) == D(400), "a plan order's total is what it took online"
+    a = SimpleNamespace(payment_plan=A, payment_method="MARX_OTHER", total_amount=Decimal("5000"),
+                        goods_cod_amount=None, cod_amount_final=None)
+    assert delivery_plans.cash_at_door(a) == D(0), "the fee goes to the courier"
+    old = SimpleNamespace(payment_plan=None, payment_method="COD", total_amount=Decimal("1200"))
+    assert delivery_plans.cash_at_door(old) == D(1200)
+
+
+def test_a_plan_b_cancel_keeps_the_lowest_price_and_never_refunds_twice(monkeypatch):
+    """goods 5000, range 450-700, wallet 300, card 400: the order took 700 online."""
+    from app.services.order_service import OrderService
+
+    monkeypatch.setattr(OrderService, "customer_cancel_state", staticmethod(lambda o: OrderService.CANCEL_WITH_FEE))
+    order = SimpleNamespace(
+        payment_plan=B, payment_method="MARX_OTHER", payment_status="paid",
+        total_amount=Decimal("400"), wallet_deduction=Decimal("300"),
+        delivery_fee_min=Decimal("450"), delivery_refund_credited=Decimal("0"),
+        shipping_amount=Decimal("700"), gateway_status=None,
+    )
+    assert OrderService.cancellation_courier_fee(order) == D(450)
+    # SribeesExpress already gave 150 back to the wallet: the cancel keeps it.
+    order.delivery_refund_credited = Decimal("150")
+    assert OrderService.cancellation_courier_fee(order) == D(600)
+
+
+def test_only_plan_a_carries_a_handover_code():
+    from app.services.delivery_verification_service import is_code_eligible
+
+    for plan, expected in ((A, True), (B, False), (None, True)):
+        order = SimpleNamespace(payment_method="MARX_OTHER", delivery_mode="own", payment_plan=plan)
+        assert is_code_eligible(order) is expected, plan

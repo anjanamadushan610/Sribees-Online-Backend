@@ -51,6 +51,7 @@ from app.schemas.order import (
 )
 from app.services import (
     courier_sync_service,
+    delivery_plans,
     order_workflow,
     partial_delivery,
     supply_pick,
@@ -382,12 +383,14 @@ def _courier_block(order: Order, *, branch_pickup_registered: bool = False) -> d
     when a booking had to re-quote after the price hold lapsed.
     """
     booked = bool(order.courier_shipment_id)
-    is_cod = (order.payment_method or "").upper() == PaymentMethodEnum.COD.value
+    cash_due = delivery_plans.cash_at_door(order)
+    is_cod = cash_due > 0 or (order.payment_method or "").upper() == PaymentMethodEnum.COD.value
     return {
         "shipment_id": order.courier_shipment_id,
         "waybill": order.courier_waybill_number,
         "payment_method": "cod" if is_cod else "prepaid",
-        "cod_amount": float(order.total_amount or 0) if is_cod else 0.0,
+        "payment_plan": order.payment_plan,
+        "cod_amount": float(cash_due),
         "quote_id": order.courier_quote_id,
         "quote_amount": (
             float(order.courier_quote_amount) if order.courier_quote_amount is not None else None
@@ -1315,8 +1318,10 @@ async def get_courier_label(
             "weight_kg": str(weight_kg),
             # The rider collects the ORDER total at the door, not the goods
             # value -- delivery is part of what the customer owes.
-            "cod_amount": str(order.total_amount if is_cod else Decimal("0")),
-            "is_cod": is_cod,
+            # Payment plans: the cash actually due at the door (plan B goods,
+            # plan C everything), never the part already paid online.
+            "cod_amount": str(delivery_plans.cash_at_door(order)),
+            "is_cod": is_cod or delivery_plans.cash_at_door(order) > 0,
             "delivery_charge": str(order.shipping_amount or Decimal("0")),
             "item_count": len(item_rows),
             "status_name": order.courier_tracking_status,

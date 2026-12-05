@@ -667,7 +667,7 @@ def _plan_cards(delivery, breakdown, wallet_balance, data) -> Optional[dict]:
         fixed_fee=delivery.fixed_fee,
         own_fee=delivery.courier_fee,
         waived=delivery.waived,
-    ) if delivery.available else None
+    ) if delivery.available and not delivery.fixed_fee else None  # fixed per-kg lines: the old way
     if offer is None:
         return None
     wallet = Decimal("0")

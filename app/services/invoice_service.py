@@ -556,6 +556,11 @@ class InvoiceService:
             # "cash_on_delivery" spelling printed every COD parcel on the
             # manifest as PREPAID — a rider reading it would not collect cash.
             is_cod = (getattr(o, "payment_method", "") or "").upper() in ("COD", "CASH_ON_DELIVERY")
+            if getattr(o, "payment_plan", None):
+                # A payment plan collects goods (B) or everything (C) at the door.
+                from app.services import delivery_plans
+
+                is_cod = delivery_plans.cash_at_door(o) > 0
             pm_str = "COD" if is_cod else "PREPAID"
             p_status = getattr(o, "payment_status", "pending").upper()
             pay_str = f"<b>{pm_str}</b> ({p_status})"
