@@ -173,7 +173,7 @@ class Order(Base):
     partner_courier = Column(String(60), nullable=True)
     partner_tracking_no = Column(String(60), nullable=True)
     partner_tracking_url = Column(String(500), nullable=True)
-    # Delivery services and payment plans (owner 2026-12-05, migration 138).
+    # Delivery services and payment plans (owner 2026-12-05, migration 139).
     # NULL payment_plan = placed the old way. See app/services/delivery_plans.py.
     payment_plan = Column(String(30), nullable=True)
     delivery_fee_min = Column(Numeric(10, 2), nullable=True)
