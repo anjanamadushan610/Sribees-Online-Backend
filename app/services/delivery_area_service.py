@@ -35,6 +35,10 @@ from app.models.branch import PostalCityDirectory
 OWN, PARTNER = "own", "partner"
 
 
+# What a customer reads where a courier's name used to be (owner 2026-12-05).
+CUSTOMER_CARRIER_NAME = "SRIBEES"
+
+
 @dataclass(frozen=True)
 class DeliveryArea:
     mode: str = OWN
@@ -49,7 +53,9 @@ class DeliveryArea:
     def to_dict(self) -> dict:
         return {
             "mode": self.mode,
-            "partnerName": self.partner_name,
+            # Never a courier's name to a customer (owner 2026-12-05). Released
+            # apps say "Delivered by {partnerName}", so they read our own name.
+            "partnerName": CUSTOMER_CARRIER_NAME if self.is_partner else None,
             "etaMinDays": self.eta_min_days,
             "etaMaxDays": self.eta_max_days,
             "codAvailable": not self.is_partner,

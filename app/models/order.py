@@ -173,6 +173,17 @@ class Order(Base):
     partner_courier = Column(String(60), nullable=True)
     partner_tracking_no = Column(String(60), nullable=True)
     partner_tracking_url = Column(String(500), nullable=True)
+    # Delivery services and payment plans (owner 2026-12-05, migration 138).
+    # NULL payment_plan = placed the old way. See app/services/delivery_plans.py.
+    payment_plan = Column(String(30), nullable=True)
+    delivery_fee_min = Column(Numeric(10, 2), nullable=True)
+    delivery_fee_max = Column(Numeric(10, 2), nullable=True)
+    delivery_fee_paid_online = Column(Numeric(10, 2), nullable=True)
+    delivery_fee_actual = Column(Numeric(10, 2), nullable=True)
+    goods_cod_amount = Column(Numeric(12, 2), nullable=True)
+    cod_amount_final = Column(Numeric(12, 2), nullable=True)
+    delivery_fee_waived = Column(Boolean, nullable=False, default=False, server_default="false")
+    delivery_refund_credited = Column(Numeric(10, 2), nullable=False, default=0, server_default="0")
     courier_pickup_location_name = Column(String(255), nullable=True)
 
     # Delivery outcome as reported by SribeesExpress. This is the ONLY

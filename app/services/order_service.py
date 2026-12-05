@@ -3,6 +3,7 @@ Order Service - Business Logic
 """
 import random
 import string
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from typing import List, Optional, Tuple
@@ -42,6 +43,7 @@ from app.services import (
     courier_credentials,
     courier_location_service,
     delivery_area_service,
+    delivery_plans,
     delivery_quote_service,
     delivery_verification_service,
     festival_offer,
@@ -586,6 +588,7 @@ class OrderService:
             full_quote = DeliveryQuote(
                 status=breakdown.delivery_status, fee=breakdown.delivery_fee,
                 quote_id=breakdown.courier_quote_id, expires_at=breakdown.courier_quote_expires_at,
+                range=breakdown.delivery_range,
             )
             ordinary, fixed_delivery_fee = await delivery_quote_service.split_delivery_items(db, priced_items)
             ordinary_quote = await delivery_quote_service.ordinary_delivery_quote(
@@ -642,6 +645,51 @@ class OrderService:
                     quote_id=full_quote.quote_id, expires_at=full_quote.expires_at),
             )
 
+        # Delivery payment plans (owner 2026-12-05; app/services/delivery_plans.py):
+        # the customer saw one delivery range and chose who pays what, when. The
+        # amounts are worked out here, never taken from the client.
+        payment_plan = delivery_plans.resolve_plan(
+            data.payment_plan, data.payment_method, required=settings.delivery_plans_required
+        )
+        plan_offer = plan_option = None
+        if payment_plan is not None:
+            plan_offer = delivery_plans.build(
+                booking_quote.range,
+                goods=breakdown.subtotal - breakdown.discount + breakdown.tax,
+                fixed_fee=fixed_delivery_fee,
+                own_fee=booking_quote.fee,
+                waived=bool(delivery_benefit or free_delivery),
+            )
+            if plan_offer is None:
+                # SribeesExpress sent no range (it predates delivery services):
+                # nothing to choose between, so the order is placed the old way.
+                if settings.delivery_plans_required:
+                    raise delivery_plans.PlanRefused("plan_not_available")
+                payment_plan = None
+        if payment_plan is not None:
+            assert plan_offer is not None
+            plan_option = plan_offer.option(payment_plan)
+            delivery_plans.check_method(payment_plan, data.payment_method)
+            wallet_deduction = Decimal("0.00")
+            if data.use_wallet and wallet_balance > 0:
+                cap = min(wallet_balance, delivery_plans.wallet_cap(plan_option))
+                wanted = cap if data.wallet_amount is None else Decimal(str(data.wallet_amount))
+                wallet_deduction = max(Decimal("0.00"), min(wanted, cap)).quantize(Decimal("0.01"))
+            charge_now = (
+                Decimal("0.00") if payment_plan == delivery_plans.PLAN_FULL_COD
+                else plan_option.pay_now - wallet_deduction
+            )
+            if data.payment_method.upper() == PaymentMethodEnum.WALLET.value and charge_now > 0:
+                raise ValueError("Your wallet does not cover the amount paid now. Choose a card.")
+            breakdown = replace(
+                breakdown,
+                delivery_fee=plan_option.shipping_amount,
+                wallet_deduction=wallet_deduction,
+                total=plan_option.gross - wallet_deduction,
+            )
+        else:
+            charge_now = breakdown.total
+
         wallet_deduction = breakdown.wallet_deduction
         cashback_earned = breakdown.cashback_earned
         order_number = OrderService.generate_order_number()
@@ -662,13 +710,13 @@ class OrderService:
         gateway_tr_id = None
         checkout = None
 
-        if is_gateway and breakdown.total > 0:
+        if is_gateway and charge_now > 0:
             user = await db.get(User, user_id)
             try:
                 checkout = await online_payments.open_checkout(
                     method=method,
                     reference=order_number,
-                    amount=breakdown.total,
+                    amount=charge_now,
                     payer=online_payments.payer_for(user),
                     order_number=order_number,
                 )
@@ -689,7 +737,7 @@ class OrderService:
         # order the wallet alone fully covers) whose total is fully covered is
         # already PAID; a real gateway order stays PENDING until Marx confirms
         # it (see _on_payment_confirmed / the /payments/marx/confirm endpoint).
-        if breakdown.total <= 0 and data.payment_method in (
+        if charge_now <= 0 and data.payment_method in (
             PaymentMethodEnum.WALLET.value, *GATEWAY_PAYMENT_METHODS
         ):
             payment_status_value = PaymentStatus.PAID.value
@@ -729,6 +777,22 @@ class OrderService:
             referral_delivery_discount=waived_delivery_fee,
             free_delivery_source=free_delivery,
             courier_quote_confirmed_at=datetime.now(timezone.utc),
+            **(
+                {
+                    "payment_plan": payment_plan,
+                    "delivery_fee_min": plan_offer.fee_min,
+                    "delivery_fee_max": plan_offer.fee_max,
+                    "delivery_fee_paid_online": plan_option.fee_paid_online,
+                    "goods_cod_amount": (
+                        max(plan_option.goods_cod - wallet_deduction, Decimal("0.00"))
+                        if payment_plan == delivery_plans.PLAN_FULL_COD
+                        else plan_option.goods_cod
+                    ),
+                    "delivery_fee_waived": plan_offer.waived,
+                }
+                if plan_option is not None and plan_offer is not None
+                else {}
+            ),
         )
 
         db.add(order)
@@ -754,7 +818,7 @@ class OrderService:
                 method=method,
                 reference=order_number,
                 checkout=checkout,
-                amount=breakdown.total,
+                amount=charge_now,
             )
 
         # Redeem the coupon atomically within this transaction. The conditional
@@ -1225,6 +1289,25 @@ class OrderService:
             else None
         )
 
+        # A payment-plan order (2026-12-05) tells SribeesExpress who pays what;
+        # it works out the cash at the door once it knows the courier's fee.
+        plan_kwargs: dict = {}
+        if getattr(order, "payment_plan", None):
+            plan = order.payment_plan
+            goods_cod = order.goods_cod_amount or Decimal("0.00")
+            if plan == delivery_plans.PLAN_FULL_COD and goods_cod <= 0:
+                # The wallet paid all the goods: only our riders' fee is left
+                # at the door, which is plan A on our riders.
+                plan = delivery_plans.PLAN_GOODS_ONLINE
+            plan_kwargs = {
+                "payment_plan": plan,
+                "goods_cod_amount": goods_cod if plan != delivery_plans.PLAN_GOODS_ONLINE else Decimal("0"),
+                "fee_paid_online": order.delivery_fee_paid_online or Decimal("0"),
+                "fee_waived": bool(order.delivery_fee_waived),
+            }
+            if plan != delivery_plans.PLAN_GOODS_ONLINE:
+                handover_code = None  # SribeesExpress takes a code on goods paid in full only
+
         def _failed(reason: str) -> str:
             order.courier_booking_status = "failed"
             logger.error(f"Courier booking failed for order {order.order_number}: {reason}")
@@ -1264,6 +1347,7 @@ class OrderService:
                         else None
                     ),
                     "requested_delivery_window": order.delivery_slot_time,
+                    **plan_kwargs,
                 }
 
                 quote_id = order.courier_quote_id
@@ -1329,6 +1413,10 @@ class OrderService:
         order.courier_pickup_location_name = result.get("pickup_location_name")
         order.courier_handover_required = bool((result.get("handover") or {}).get("required"))
         order.courier_booking_status = "booked"
+        # Our own riders: the cash at the door is final already.
+        from app.services import courier_sync_service
+
+        await courier_sync_service.apply_delivery_block(db, order, result.get("delivery"))
         await db.commit()
         logger.info(f"Courier shipment booked for order {order.order_number}: {shipment_id}")
         return None
@@ -2119,6 +2207,9 @@ class OrderService:
         """
         if OrderService.customer_cancel_state(order) != OrderService.CANCEL_WITH_FEE:
             return Decimal("0")
+        if getattr(order, "payment_plan", None):
+            # Owner MCQ 2026-12-05 (A): the lowest price of the range shown.
+            return delivery_plans.cancellation_fee(order)
         fee = order.shipping_amount or Decimal("0")
         return fee if fee > 0 else Decimal("0")
 

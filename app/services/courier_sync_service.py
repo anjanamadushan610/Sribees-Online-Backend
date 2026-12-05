@@ -225,6 +225,11 @@ async def apply_shipment_payload(
         )
         changed = True
 
+    # Delivery payment plans (2026-12-05): the courier's real fee and the final
+    # cash to collect, and a plan-B overpayment to give back.
+    if await apply_delivery_block(db, order, payload.get("delivery")):
+        changed = True
+
     # Mirror onto our own order status last, so the courier fields are already
     # written when update_status fires its side effects (notifications,
     # cashback crediting).
@@ -254,6 +259,93 @@ async def apply_shipment_payload(
     elif changed and commit:
         await db.commit()
 
+    return changed
+
+
+async def apply_delivery_block(db: AsyncSession, order: Order, block) -> bool:
+    """SribeesExpress's ``delivery`` block for a payment-plan parcel (booking
+    response, webhook or tracking read): the real fee, the final cash to
+    collect, and ``customer_refund`` -- a plan-B overpayment beyond the goods,
+    credited to the wallet as its own ledger line. Blocks repeat and a
+    re-handover can change the fee, so only the change from what was already
+    credited moves money. Never names a courier. The caller commits."""
+    if not isinstance(block, dict) or not getattr(order, "payment_plan", None):
+        return False
+    from app.services import delivery_plans
+
+    def dec(value) -> Optional[Decimal]:
+        try:
+            return Decimal(str(value)).quantize(Decimal("0.01")) if value is not None else None
+        except (ArithmeticError, ValueError):
+            return None
+
+    changed = False
+    fee = dec(block.get("actual_fee"))
+    if fee is not None and fee != order.delivery_fee_actual:
+        order.delivery_fee_actual = fee
+        changed = True
+    cod = dec(block.get("cod_amount"))
+    cod_moved = False
+    if block.get("final") and cod is not None and cod != order.cod_amount_final:
+        order.cod_amount_final = cod
+        changed = cod_moved = True
+
+    refund = dec(block.get("customer_refund")) or Decimal("0.00")
+    if refund > 0:
+        # Under the order's row lock: two deliveries of the same event cannot
+        # both credit the same refund.
+        order.delivery_refund_credited = await db.scalar(
+            select(Order.delivery_refund_credited)
+            .where(Order.order_id == order.order_id)
+            .with_for_update()
+        ) or Decimal("0.00")
+    delta = delivery_plans.final_cod_customer_refund_delta(order, refund)
+    if delta > 0:
+        from app.models.wallet import WalletTransactionType
+        from app.services.finance_outbox import WalletReason
+        from app.services.wallet_service import WalletService
+
+        await WalletService.apply_transaction(
+            db,
+            user_id=order.user_id,
+            tx_type=WalletTransactionType.REFUND,
+            amount=delta,
+            title="Delivery fee refund",
+            order_id=order.order_id,
+            order_number=order.order_number,
+            reason=WalletReason.DELIVERY_FEE_REFUND,
+        )
+        order.delivery_refund_credited = (order.delivery_refund_credited or Decimal("0.00")) + delta
+        changed = True
+        logger.info(f"Order {order.order_number}: delivery fee refund LKR {delta} to the wallet")
+    elif delta < 0:
+        # The fee went up on a re-handover after a refund was credited: never
+        # taken back from the wallet here; Finance sees it.
+        logger.warning(
+            f"Order {order.order_number}: delivery refund now LKR {refund}, "
+            f"LKR {order.delivery_refund_credited} already credited -- not taken back"
+        )
+
+    if cod_moved or delta > 0:
+        from app.schemas.notification import NotificationTypeEnum
+        from app.services.notification_service import NotificationService
+
+        ref = {"order_number": order.order_number, "order_id": str(order.order_id)}
+        try:
+            if cod_moved and order.cod_amount_final and order.cod_amount_final > 0:
+                await NotificationService.notify(
+                    db, order.user_id, template="order.cod_final", type=NotificationTypeEnum.ORDER_STATUS,
+                    params={"order_number": order.order_number, "amount": f"{order.cod_amount_final:,.2f}"},
+                    reference_type="order", reference_id=order.order_id, data=ref,
+                )
+            if delta > 0:
+                await NotificationService.notify(
+                    db, order.user_id, template="order.delivery_refund", type=NotificationTypeEnum.ORDER_STATUS,
+                    params={"order_number": order.order_number, "amount": f"{delta:,.2f}"},
+                    reference_type="order", reference_id=order.order_id, data=ref,
+                )
+        except Exception as exc:  # pragma: no cover - notification is best-effort
+            logger.warning(f"Delivery amount notification failed for {order.order_number}: {exc}")
     return changed
 
 

@@ -72,6 +72,15 @@ class DeliveryQuote:
     reason: Optional[str] = None
     original_fee: Optional[Decimal] = None
     promotion: Optional[str] = None
+    # SribeesExpress's range and plans for this parcel (CourierQuote.delivery);
+    # None = the old single fee. See app/services/delivery_plans.py.
+    range: Optional[dict] = None
+    # Set by delivery_quote_service.quote_for_cart for the plan cards: our own
+    # fixed per-kg charges inside ``fee``, whether an offer waived the courier
+    # part, and the courier's own-rider price before any waiver.
+    fixed_fee: Decimal = Decimal("0.00")
+    waived: bool = False
+    courier_fee: Optional[Decimal] = None
 
     @property
     def available(self) -> bool:
@@ -95,6 +104,8 @@ class PriceBreakdown:
     # quoted | empty_cart | no_address | not_serviceable | unavailable. Only
     # `quoted` (or an empty cart) may be checked out; see OrderService.
     delivery_status: str = DELIVERY_QUOTED
+    # SribeesExpress's delivery range and plans (DeliveryQuote.range), if any.
+    delivery_range: Optional[dict] = None
     # Set when delivery_fee came from a live courier quote, so booking can
     # reference the exact quote that produced it.
     courier_quote_id: Optional[str] = None
@@ -173,6 +184,7 @@ class PricingService:
             fee=_money(quote.amount_lkr),
             quote_id=quote.quote_id,
             expires_at=quote.expires_at,
+            range=quote.delivery,
         )
 
     @staticmethod
@@ -324,6 +336,7 @@ class PricingService:
             cashback_earned=cashback_earned,
             total=total,
             delivery_status=delivery.status,
+            delivery_range=delivery.range,
             courier_quote_id=delivery.quote_id,
             courier_quote_expires_at=delivery.expires_at,
         )

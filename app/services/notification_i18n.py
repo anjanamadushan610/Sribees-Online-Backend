@@ -180,6 +180,32 @@ TEMPLATES: Dict[str, dict] = {
             "ta": "{expires} வரை (இலங்கை நேரம்) இலவச டெலிவரியைப் பெறுங்கள். {scope}{minimum}",
         },
     },
+    "order.cod_final": {
+        "standalone": True,
+        "title": {
+            "en": "Amount to pay at delivery",
+            "si": "බෙදාහරින විට ගෙවිය යුතු මුදල",
+            "ta": "டெலிவரியின் போது செலுத்த வேண்டிய தொகை",
+        },
+        "message": {
+            "en": "Order #{order_number}: please keep Rs {amount} ready to pay at the door.",
+            "si": "ඇණවුම #{order_number}: දොර ළඟදී ගෙවීමට රු. {amount} සූදානම් කර තබන්න.",
+            "ta": "ஆர்டர் #{order_number}: வாசலில் செலுத்த ரூ. {amount} தயாராக வைத்திருங்கள்.",
+        },
+    },
+    "order.delivery_refund": {
+        "standalone": True,
+        "title": {
+            "en": "Delivery fee refunded",
+            "si": "බෙදාහැරීමේ ගාස්තුව ආපසු ලැබුණා",
+            "ta": "டெலிவரி கட்டணம் திருப்பித் தரப்பட்டது",
+        },
+        "message": {
+            "en": "Order #{order_number}: Rs {amount} of the delivery fee you paid is back in your wallet.",
+            "si": "ඇණවුම #{order_number}: ඔබ ගෙවූ බෙදාහැරීමේ ගාස්තුවෙන් රු. {amount} ඔබේ wallet එකට ආපසු දැම්මා.",
+            "ta": "ஆர்டர் #{order_number}: நீங்கள் செலுத்திய டெலிவரி கட்டணத்தில் ரூ. {amount} உங்கள் wallet இல் திருப்பித் தரப்பட்டது.",
+        },
+    },
     "order.placed": {
         "standalone": True,
         "title": {
