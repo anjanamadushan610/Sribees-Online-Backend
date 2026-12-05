@@ -122,6 +122,9 @@ class Order(Base):
     gateway_status = Column(String(20), nullable=True)
     gateway_response_code = Column(String(50), nullable=True)
     gateway_confirmed_at = Column(DateTime(timezone=True), nullable=True)
+    # When the latest online payment try started (migration 137); NULL = the first
+    # try, started with the order. Drives the wait before "Pay now" is offered again.
+    payment_started_at = Column(DateTime(timezone=True), nullable=True)
     gateway_raw_response = Column(JSONB, nullable=True)
     # Guards deferred cashback crediting (gateway orders) against double-credit.
     cashback_credited_at = Column(DateTime(timezone=True), nullable=True)

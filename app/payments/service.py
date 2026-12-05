@@ -97,6 +97,13 @@ def pay_by(order: Order) -> Optional[datetime]:
     return created + timedelta(minutes=settings.payment_hold_minutes) if created else None
 
 
+def retry_after(order: Order) -> Optional[datetime]:
+    """When the customer may start another payment try: a short wait after the
+    latest try started, so a bank transfer still being confirmed is not paid twice."""
+    started = _aware(getattr(order, "payment_started_at", None)) or _aware(order.created_at)
+    return started + timedelta(minutes=settings.payment_retry_wait_minutes) if started else None
+
+
 def payer_for(user) -> Payer:
     return Payer(
         email=getattr(user, "email", None),
@@ -183,7 +190,12 @@ def payment_view(order: Order, lang: str, now: Optional[datetime] = None) -> dic
             )
         else:
             message = texts.text("processing.message", lang)
-            if open_:
+            wait = retry_after(order)
+            if open_ and wait is not None and now < wait:
+                # The try may still be confirmed: no "Pay now" yet (owner 2026-12-05).
+                open_ = False
+                message = f"{message} {texts.text('processing.retryAt', lang, time=_clock(wait, lang))}"
+            elif open_:
                 message = f"{message} {texts.text('processing.payBy', lang, time=when)}"
             view.update(
                 state="processing",
@@ -267,6 +279,28 @@ async def pay_again(
     if method is None or not method.is_online or not method.enabled():
         raise PaymentError(texts.text("error.methodUnavailable", lang))
 
+    failed = order.payment_status == PaymentStatus.FAILED.value
+    wait = retry_after(order)
+    if not failed and wait is not None and _now() < wait:
+        raise PaymentError(
+            texts.text("error.stillConfirming", lang, time=_clock(wait, lang)), status_code=409
+        )
+    # A try may have been paid, or still be with the bank, without us hearing yet:
+    # ask before starting another (owner 2026-12-05: never take the money twice).
+    state = await _settle_open_attempts(db, order)
+    if state == "paid":
+        raise PaymentError(texts.text("error.alreadyPaid", lang), status_code=409)
+    if state == "unknown":
+        raise PaymentError(texts.text("error.gateway", lang), status_code=502)
+    if state == "pending":
+        raise PaymentError(
+            texts.text("error.stillConfirming", lang, time=_clock(_now() + timedelta(minutes=2), lang)),
+            status_code=409,
+        )
+    # The sweep may have closed the order while we asked.
+    if order.status != OrderStatus.AWAITING_PAYMENT.value or _now() >= deadline:
+        raise PaymentError(texts.text("error.notPayable", lang))
+
     tries = await db.scalar(
         select(func.count()).select_from(PaymentAttempt).where(PaymentAttempt.order_id == order.order_id)
     )
@@ -313,10 +347,51 @@ async def pay_again(
     order.payment_method = method.code
     order.gateway_tr_id = checkout.gateway_ref
     order.payment_status = PaymentStatus.PENDING.value
+    order.payment_started_at = _now()
     await db.commit()
     await db.refresh(order)
     logger.info(f"Payment try {attempt_no} started for {order.order_number} by {method.code}")
     return action_for(order, checkout.redirect_url)
+
+
+async def _settle_open_attempts(db: AsyncSession, order: Order) -> str:
+    """Ask the gateway (read-only status, never a capture) about every try still open.
+
+    "paid": one was paid (the order moves with it); "pending": the bank is still
+    deciding a recent try; "unknown": a try could not be checked; "clear": a new
+    try may start. A try left PENDING longer than PAYMENT_PENDING_BLOCK_MINUTES is
+    taken as abandoned on the bank's page and no longer blocks."""
+    rows = (
+        await db.execute(
+            select(PaymentAttempt.attempt_id, PaymentAttempt.gateway, PaymentAttempt.reference,
+                   PaymentAttempt.gateway_ref, PaymentAttempt.created_at)
+            .where(PaymentAttempt.order_id == order.order_id,
+                   PaymentAttempt.status.in_(OPEN_ATTEMPT_STATUSES))
+        )
+    ).all()
+    paid = pending = unknown = False
+    recent = _now() - timedelta(minutes=settings.payment_pending_block_minutes)
+    for attempt_id, gateway, reference, gateway_ref, created_at in rows:
+        if not gateway_ref:
+            continue  # never reached the gateway: nothing to pay
+        try:
+            answer = await get_gateway(gateway).status(reference=reference, gateway_ref=gateway_ref)
+        except GatewayError as exc:
+            logger.warning(f"Could not check {reference} before a new try: {exc}")
+            unknown = True
+            continue
+        outcome = await apply_answer(db, attempt_id, answer)
+        if outcome == Outcome.PAID:
+            paid = True
+        elif outcome == Outcome.PENDING and (_aware(created_at) or _now()) > recent:
+            pending = True
+    if rows:
+        await db.refresh(order)
+    if paid or order.payment_status == PaymentStatus.PAID.value:
+        return "paid"
+    if unknown:
+        return "unknown"
+    return "pending" if pending else "clear"
 
 
 # ---------------------------------------------------------------------------
